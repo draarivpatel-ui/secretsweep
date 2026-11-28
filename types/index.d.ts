@@ -36,10 +36,22 @@ export interface ScanOptions {
   ignoreRules?: unknown[];
 }
 
+export interface SkippedFile {
+  path: string;
+  reason: string;
+  size?: number;
+  scannedBytes?: number;
+  truncated?: boolean;
+}
+
 export interface ScanResult {
   findings: Finding[];
-  skipped: Array<{ path: string; reason: string }>;
+  skipped: SkippedFile[];
   root: string;
+  skippedCount: number;
+  tooLargeCount: number;
+  truncated: boolean;
+  incomplete: boolean;
 }
 
 export declare const VERSION: string;
@@ -61,6 +73,8 @@ export declare function scanPath(target: string, options?: ScanOptions): ScanRes
 export declare function scanDiff(diff: string, options?: ScanOptions): Finding[];
 export declare function looksBinary(buffer: Uint8Array): boolean;
 export declare function isBinaryPath(path: string): boolean;
+export declare function isTooLargeSkip(entry: SkippedFile): boolean;
+export declare function isIncompleteSkip(entry: SkippedFile): boolean;
 
 export declare const DEFAULT_MAX_FILE_BYTES: number;
 
@@ -69,8 +83,8 @@ export declare function readBaseline(path: string): Set<string>;
 export declare function applyBaseline<T extends Finding>(findings: T[], keys: Set<string> | null): T[];
 export declare function writeBaseline(path: string, findings: Finding[]): number;
 
-export declare function formatText(findings: Finding[], options?: { cleanMessage?: string }): string;
-export declare function formatJson(findings: Finding[], options?: { skipped?: unknown }): string;
+export declare function formatText(findings: Finding[], options?: { cleanMessage?: string; skipped?: SkippedFile[]; skippedCount?: number; tooLargeCount?: number }): string;
+export declare function formatJson(findings: Finding[], options?: { skipped?: SkippedFile[]; skippedCount?: number; tooLargeCount?: number; truncated?: boolean; incomplete?: boolean }): string;
 export declare function formatSarif(findings: Finding[], options?: object): string;
 export declare function format(findings: Finding[], formatName: 'text' | 'json' | 'sarif', options?: object): string;
 export declare function sortFindings<T extends Finding>(findings: T[]): T[];

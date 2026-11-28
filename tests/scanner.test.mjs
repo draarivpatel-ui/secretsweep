@@ -1,6 +1,6 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scanPath, scanDiff, looksBinary, isBinaryPath, DEFAULT_MAX_FILE_BYTES } from '../src/scanner.mjs';
@@ -77,6 +77,66 @@ describe('scanPath', () => {
     writeFileSync(join(dir, 'big.txt'), 'x'.repeat(100));
     const result = scanPath(dir, { maxFileBytes: 10 });
     assert.ok(result.skipped.some((s) => s.reason === 'too-large'));
+  });
+  test('oversized text files mark the scan incomplete', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'big.txt'), 'x'.repeat(100) + GITHUB());
+    const result = scanPath(dir, { maxFileBytes: 10 });
+    assert.ok(result.skipped.some((s) => s.reason === 'too-large'));
+    assert.equal(result.skippedCount, 1);
+    assert.equal(result.tooLargeCount, 1);
+    assert.equal(result.truncated, true);
+    assert.equal(result.incomplete, true);
+  });
+  test('oversized text files still scan a bounded prefix', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'big.txt'), GITHUB() + '\n' + 'x'.repeat(100));
+    const result = scanPath(dir, { maxFileBytes: 64 });
+    assert.equal(result.findings.length, 1);
+    assert.equal(result.tooLargeCount, 1);
+    assert.equal(result.incomplete, true);
+  });
+  test('oversized files with binary-looking prefixes stay incomplete', () => {
+    const dir = tempDir();
+    const prefix = Buffer.alloc(32, 1);
+    writeFileSync(join(dir, 'big.txt'), Buffer.concat([prefix, Buffer.from('x'.repeat(96))]));
+    const result = scanPath(dir, { maxFileBytes: 32 });
+    const entry = result.skipped.find((item) => item.path === 'big.txt');
+    assert.ok(entry, 'big.txt skip entry');
+    assert.equal(entry.truncated, true);
+    assert.equal(entry.size, 128);
+    assert.equal(result.tooLargeCount, 1);
+    assert.equal(result.truncated, true);
+    assert.equal(result.incomplete, true);
+  });
+  test('unreadable files are incomplete coverage', () => {
+    const dir = tempDir();
+    const file = join(dir, 'locked.txt');
+    writeFileSync(file, 'x'.repeat(100));
+    chmodSync(file, 0);
+    const result = scanPath(dir, { maxFileBytes: 10 });
+    const entry = result.skipped.find((item) => item.path === 'locked.txt');
+    assert.ok(entry, 'locked.txt skip entry');
+    assert.equal(entry.reason, 'unreadable-file');
+    assert.equal(entry.truncated, true);
+    assert.equal(result.tooLargeCount, 1);
+    assert.equal(result.incomplete, true);
+  });
+  test('unreadable directories are incomplete coverage', () => {
+    const dir = tempDir();
+    const nested = join(dir, 'nested');
+    mkdirSync(nested);
+    writeFileSync(join(nested, 'a.txt'), AWS());
+    chmodSync(nested, 0);
+    try {
+      const result = scanPath(dir);
+      const entry = result.skipped.find((item) => item.path === 'nested');
+      assert.ok(entry, 'nested skip entry');
+      assert.equal(entry.reason, 'unreadable-directory');
+      assert.equal(result.incomplete, true);
+    } finally {
+      chmodSync(nested, 0o700);
+    }
   });
   test('hard link replay is guarded', () => {
     const dir = tempDir();

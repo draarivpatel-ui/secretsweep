@@ -1,7 +1,7 @@
 // Directory and file scanner. Skips binary files, honours ignore files,
 // guards symlink loops and enforces a maximum file size.
 
-import { readFileSync, readdirSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, lstatSync, realpathSync, statSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
 import { join, resolve, extname, relative, isAbsolute, sep, basename } from 'node:path';
 import { scanText } from './finder.mjs';
 import { loadIgnoreFiles, isIgnored, isAlwaysIgnored } from './ignore.mjs';
@@ -31,13 +31,102 @@ export function isBinaryPath(path) {
   return BINARY_EXTENSIONS.has(extname(path).toLowerCase());
 }
 
+export function isTooLargeSkip(entry) {
+  return Boolean(entry && (entry.reason === 'too-large' || entry.truncated === true));
+}
+
+export function isIncompleteSkip(entry) {
+  return Boolean(entry && (
+    isTooLargeSkip(entry) ||
+    entry.reason === 'unreadable-file' ||
+    entry.reason === 'unreadable-directory' ||
+    entry.reason === 'non-regular-file' ||
+    entry.reason === 'changed-during-read'
+  ));
+}
+
+const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+const NONBLOCK_FLAG = typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
+const READONLY_NOFOLLOW = (typeof constants.O_RDONLY === 'number' ? constants.O_RDONLY : 0) | NOFOLLOW_FLAG | NONBLOCK_FLAG;
+
 function readTextFile(path, maxBytes) {
-  const stats = statSync(path);
-  if (!stats.isFile()) return null;
-  if (stats.size > maxBytes) return null;
-  const buffer = readFileSync(path);
-  if (looksBinary(buffer)) return null;
-  return buffer.toString('utf8');
+  let fd;
+  let observedSize;
+  let observedTruncated = false;
+  const observe = (stats) => {
+    observedSize = observedSize === undefined ? stats.size : Math.max(observedSize, stats.size);
+    observedTruncated = observedTruncated || stats.size > maxBytes;
+  };
+  try {
+    fd = openSync(path, READONLY_NOFOLLOW);
+    try {
+      const openedStats = fstatSync(fd);
+      observe(openedStats);
+      if (!openedStats.isFile()) {
+        return {
+          nonRegular: true,
+          truncated: observedTruncated,
+          size: observedSize,
+          scannedBytes: 0,
+        };
+      }
+      const bytesToRead = Math.min(openedStats.size, maxBytes);
+      let buffer = Buffer.alloc(bytesToRead);
+      let offset = 0;
+      while (offset < bytesToRead) {
+        const count = readSync(fd, buffer, offset, bytesToRead - offset, offset);
+        if (count === 0) break;
+        offset += count;
+      }
+      buffer = buffer.subarray(0, offset);
+      const probe = Buffer.alloc(1);
+      const extraUnread = readSync(fd, probe, 0, 1, offset) > 0;
+      if (extraUnread) {
+        observedSize = Math.max(observedSize, offset + 1);
+        observedTruncated = observedTruncated || offset + 1 > maxBytes;
+      }
+      const finalStats = fstatSync(fd);
+      observe(finalStats);
+      const shortRead = offset < bytesToRead;
+      const sizeChanged = finalStats.size !== openedStats.size || finalStats.size !== offset;
+      const changedDuringRead = extraUnread || shortRead || sizeChanged;
+      if (!finalStats.isFile()) {
+        return {
+          nonRegular: true,
+          truncated: observedTruncated,
+          size: observedSize,
+          scannedBytes: buffer.length,
+        };
+      }
+      if (looksBinary(buffer)) {
+        return {
+          binary: true,
+          truncated: observedTruncated,
+          changed: changedDuringRead,
+          size: observedSize,
+          scannedBytes: buffer.length,
+        };
+      }
+      return {
+        binary: false,
+        text: buffer.toString('utf8'),
+        truncated: observedTruncated,
+        changed: changedDuringRead,
+        size: observedSize,
+        scannedBytes: buffer.length,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (observedSize !== undefined && error && typeof error === 'object') {
+      error.secretsweepFileInfo = {
+        size: observedSize,
+        truncated: observedTruncated,
+      };
+    }
+    throw error;
+  }
 }
 
 function insideRoot(rootReal, identity) {
@@ -120,18 +209,55 @@ export function scanPath(target, options = {}) {
     }
     if (!stat.isFile()) return;
 
-    let text;
+    let file;
     try {
-      text = readTextFile(path, maxBytes);
-    } catch {
-      skipped.push({ path: relPath, reason: 'unreadable-file' });
+      file = readTextFile(identity, maxBytes);
+    } catch (error) {
+      const observed = error && typeof error === 'object' ? error.secretsweepFileInfo : undefined;
+      const observedSize = observed && Number.isFinite(observed.size) ? observed.size : 0;
+      const size = Math.max(stat.size, observedSize);
+      const entry = { path: relPath, reason: 'unreadable-file', size };
+      if (size > maxBytes || (observed && observed.truncated === true)) entry.truncated = true;
+      skipped.push(entry);
       return;
     }
-    if (text === null) {
-      skipped.push({ path: relPath, reason: stat.size > maxBytes ? 'too-large' : 'binary' });
+    if (file.nonRegular) {
+      const entry = { path: relPath, reason: 'non-regular-file', size: file.size };
+      if (file.truncated) {
+        entry.scannedBytes = file.scannedBytes;
+        entry.truncated = true;
+      }
+      skipped.push(entry);
       return;
     }
-    const findings = scanText(text, options);
+    if (file.binary) {
+      const reason = file.truncated ? 'too-large' : (file.changed ? 'changed-during-read' : 'binary');
+      const entry = { path: relPath, reason };
+      if (file.truncated || file.changed) {
+        entry.size = file.size;
+        entry.scannedBytes = file.scannedBytes;
+      }
+      if (file.truncated) entry.truncated = true;
+      skipped.push(entry);
+      return;
+    }
+    if (file.truncated) {
+      skipped.push({
+        path: relPath,
+        reason: 'too-large',
+        size: file.size,
+        scannedBytes: file.scannedBytes,
+        truncated: true,
+      });
+    } else if (file.changed) {
+      skipped.push({
+        path: relPath,
+        reason: 'changed-during-read',
+        size: file.size,
+        scannedBytes: file.scannedBytes,
+      });
+    }
+    const findings = scanText(file.text, options);
     for (const finding of findings) results.push({ ...finding, file: relPath });
   }
 
@@ -140,7 +266,17 @@ export function scanPath(target, options = {}) {
   } else {
     visit(root, basename(root));
   }
-  return { findings: results, skipped, root };
+  const tooLargeCount = skipped.filter(isTooLargeSkip).length;
+  const truncated = tooLargeCount > 0;
+  return {
+    findings: results,
+    skipped,
+    root,
+    skippedCount: skipped.length,
+    tooLargeCount,
+    truncated,
+    incomplete: skipped.some(isIncompleteSkip),
+  };
 }
 
 function unquoteGitPath(value) {

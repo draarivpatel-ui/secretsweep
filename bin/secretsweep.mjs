@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // secretsweep command line interface.
-// Exit codes: 0 = clean, 1 = findings, 2 = usage/error.
+// Exit codes: 0 = clean, 1 = findings, 2 = usage/error, 3 = incomplete scan.
 
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
@@ -9,11 +9,13 @@ import { resolve } from 'node:path';
 import {
   VERSION, scanText, scanPath, scanDiff, listDetectors,
   readBaseline, applyBaseline, writeBaseline, format, sortFindings,
+  isIncompleteSkip, isTooLargeSkip,
 } from '../src/index.mjs';
 
 const EXIT_CLEAN = 0;
 const EXIT_FINDINGS = 1;
 const EXIT_USAGE = 2;
+const EXIT_INCOMPLETE = 3;
 
 const HELP = `secretsweep ${VERSION}
 
@@ -30,7 +32,8 @@ Options:
   --write-baseline <file> Write current findings as a baseline and exit 0
   --detectors <list>     Comma separated detector ids (default: all)
   --severity <level>     low, medium, high or critical
-  --max-file-bytes <n>   Maximum file size to scan (default: 2097152)
+  --max-file-bytes <n>   Maximum bytes to scan per file (default: 2097152)
+  --allow-skips          Allow incomplete file coverage without failing the scan
   --exclude <pattern>    Exclude a path prefix (repeatable)
   --list-detectors       Print detector ids and exit
   -h, --help             Show this help
@@ -40,6 +43,7 @@ Exit codes:
   0  no findings (or baseline written)
   1  at least one finding
   2  invalid usage or input error
+  3  scan incomplete because file coverage was truncated or unreadable
 
 Reports contain masked previews and SHA-256 fingerprints only; raw secret
 values are never printed. An inline "# secretsweep:ignore" comment ignores a
@@ -62,7 +66,7 @@ export function parseArgs(argv) {
   const options = {
     paths: [], diff: false, stdin: false, format: 'text',
     baseline: null, writeBaseline: null, detectors: null,
-    severity: null, maxFileBytes: 2 * 1024 * 1024,
+    severity: null, maxFileBytes: 2 * 1024 * 1024, allowSkips: false,
     exclude: [], listDetectors: false, help: false, version: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -82,6 +86,7 @@ export function parseArgs(argv) {
       if (!Number.isSafeInteger(bytes) || bytes <= 0) fail('--max-file-bytes must be a positive integer');
       options.maxFileBytes = bytes;
     } else if (arg === '--exclude') options.exclude.push(consumeValue(argv, i++, '--exclude'));
+    else if (arg === '--allow-skips') options.allowSkips = true;
     else if (arg === '--list-detectors') options.listDetectors = true;
     else if (arg === '-h' || arg === '--help') options.help = true;
     else if (arg === '-v' || arg === '--version') options.version = true;
@@ -127,6 +132,7 @@ export function main(argv = process.argv.slice(2)) {
   };
   let findings = [];
   let skipped = [];
+  let scanIncomplete = false;
 
   try {
     if (options.diff || options.stdin) {
@@ -138,6 +144,7 @@ export function main(argv = process.argv.slice(2)) {
         const result = scanPath(path, scanOptions);
         findings.push(...result.findings);
         skipped.push(...result.skipped);
+        scanIncomplete = scanIncomplete || result.incomplete;
       }
     }
   } catch (error) {
@@ -145,10 +152,30 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   findings = sortFindings(findings);
+  const skippedCount = skipped.length;
+  const tooLargeCount = skipped.filter(isTooLargeSkip).length;
+  const truncated = tooLargeCount > 0;
+  const incomplete = scanIncomplete || truncated || skipped.some(isIncompleteSkip);
+  const reportOptions = {
+    skipped,
+    skippedCount,
+    tooLargeCount,
+    truncated,
+    incomplete,
+  };
   if (options.writeBaseline) {
+    if (incomplete && !options.allowSkips) {
+      process.stdout.write(format(findings, options.format, reportOptions));
+      return EXIT_INCOMPLETE;
+    }
     try {
       const count = writeBaseline(options.writeBaseline, findings);
       process.stdout.write(`secretsweep: wrote ${count} baseline entries\n`);
+      if (skippedCount > 0) {
+        const noun = skippedCount === 1 ? 'file' : 'files';
+        const detail = tooLargeCount > 0 ? ` (${tooLargeCount} too-large)` : '';
+        process.stdout.write(`secretsweep: skipped ${skippedCount} ${noun}${detail}\n`);
+      }
       return EXIT_CLEAN;
     } catch (error) {
       fail(error.message);
@@ -162,7 +189,8 @@ export function main(argv = process.argv.slice(2)) {
     }
   }
 
-  process.stdout.write(format(findings, options.format, { skipped }));
+  process.stdout.write(format(findings, options.format, reportOptions));
+  if (incomplete && !options.allowSkips) return EXIT_INCOMPLETE;
   return findings.length > 0 ? EXIT_FINDINGS : EXIT_CLEAN;
 }
 

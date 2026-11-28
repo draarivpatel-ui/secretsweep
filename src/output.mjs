@@ -2,6 +2,7 @@
 // contain raw secret values.
 
 import { VERSION } from './util.mjs';
+import { isIncompleteSkip, isTooLargeSkip } from './scanner.mjs';
 
 const SEVERITY_RANK = { low: 0, medium: 1, high: 2, critical: 3 };
 const SARIF_LEVEL = { low: 'warning', medium: 'warning', high: 'error', critical: 'error' };
@@ -37,25 +38,55 @@ function sarifArtifactUri(file) {
   return text.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
 
+function skippedMetadata(options) {
+  const skipped = Array.isArray(options.skipped) ? options.skipped : [];
+  const skippedCount = Number.isInteger(options.skippedCount) ? options.skippedCount : skipped.length;
+  const tooLargeCount = Number.isInteger(options.tooLargeCount)
+    ? options.tooLargeCount
+    : skipped.filter(isTooLargeSkip).length;
+  return { skipped, skippedCount, tooLargeCount };
+}
+
+function skippedSummary(options) {
+  const { skippedCount, tooLargeCount } = skippedMetadata(options);
+  if (skippedCount === 0) return '';
+  const noun = skippedCount === 1 ? 'file' : 'files';
+  const detail = tooLargeCount > 0 ? ` (${tooLargeCount} too-large)` : '';
+  return `secretsweep: skipped ${skippedCount} ${noun}${detail}`;
+}
+
 export function formatText(findings, options = {}) {
+  const summary = skippedSummary(options);
   if (findings.length === 0) {
-    return options.cleanMessage || 'secretsweep: no secrets found\n';
+    let output = options.cleanMessage || 'secretsweep: no secrets found\n';
+    if (!output.endsWith('\n')) output += '\n';
+    return output + (summary ? `${summary}\n` : '');
   }
   const lines = [`secretsweep: ${findings.length} potential secret${findings.length === 1 ? '' : 's'} found`];
   for (const finding of findings) {
     const where = `${safeDisplay(finding.file || '<text>')}:${finding.line}:${finding.column}`;
     lines.push(`${where} [${safeDisplay(finding.severity)}] ${safeDisplay(finding.provider)} (${safeDisplay(finding.detector)}) ${safeDisplay(finding.redacted)} sha256:${finding.fingerprint.slice(0, 12)}`);
   }
+  if (summary) lines.push(summary);
   return lines.join('\n') + '\n';
 }
 
 export function formatJson(findings, options = {}) {
+  const { skipped, skippedCount, tooLargeCount } = skippedMetadata(options);
+  const truncated = options.truncated === true || tooLargeCount > 0;
+  const incomplete = options.incomplete === true || truncated || skipped.some(isIncompleteSkip);
   return JSON.stringify({
     tool: 'secretsweep',
     version: VERSION,
     count: findings.length,
     findings,
-    ...(options.skipped ? { skipped: options.skipped } : {}),
+    ...(options.skipped ? {
+      skipped,
+      skippedCount,
+      tooLargeCount,
+      truncated,
+      incomplete,
+    } : {}),
   }, null, 2) + '\n';
 }
 

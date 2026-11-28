@@ -47,6 +47,15 @@ describe('text output', () => {
     assert.equal(finding.redacted.startsWith(password.slice(0, 4)), false);
     assert.equal(finding.redacted.endsWith(password.slice(-4)), false);
   });
+  test('report includes skipped file counts', () => {
+    const text = formatText([], {
+      skipped: [{ path: 'big.txt', reason: 'too-large' }],
+      skippedCount: 1,
+      tooLargeCount: 1,
+    });
+    assert.match(text, /skipped 1 file/);
+    assert.match(text, /1 too-large/);
+  });
   test('control characters in file names are escaped', () => {
     const text = formatText([finding({ file: 'a\nforged.js' })]);
     assert.ok(!text.includes('a\nforged.js'));
@@ -73,6 +82,28 @@ describe('json output', () => {
   test('skipped files are included when supplied', () => {
     const output = formatJson([], { skipped: [{ path: 'a', reason: 'binary' }] });
     assert.equal(JSON.parse(output).skipped.length, 1);
+  });
+  test('skipped counts are included when supplied', () => {
+    const output = formatJson([], {
+      skipped: [{ path: 'big.txt', reason: 'too-large' }],
+      skippedCount: 1,
+      tooLargeCount: 1,
+      incomplete: true,
+    });
+    const parsed = JSON.parse(output);
+    assert.equal(parsed.skippedCount, 1);
+    assert.equal(parsed.tooLargeCount, 1);
+    assert.equal(parsed.incomplete, true);
+  });
+  test('unreadable skips are incomplete without truncation', () => {
+    const output = formatJson([], {
+      skipped: [{ path: 'locked.txt', reason: 'unreadable-file' }],
+      skippedCount: 1,
+    });
+    const parsed = JSON.parse(output);
+    assert.equal(parsed.tooLargeCount, 0);
+    assert.equal(parsed.truncated, false);
+    assert.equal(parsed.incomplete, true);
   });
   test('output ends with newline', () => {
     assert.ok(formatJson([]).endsWith('\n'));

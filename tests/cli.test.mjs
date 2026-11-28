@@ -1,7 +1,7 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -168,6 +168,68 @@ describe('CLI', () => {
     mkdirSync(sub, { recursive: true });
     writeFileSync(join(sub, 'a.js'), GITHUB());
     assert.equal(run(['--exclude', 'vendor', dir]).status, 0);
+  });
+  test('oversized text files exit nonzero by default', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'big.txt'), 'x'.repeat(80) + GITHUB());
+    const result = run(['--max-file-bytes', '20', dir]);
+    assert.equal(result.status, 3);
+    assert.match(result.stdout, /skipped 1 file/);
+    assert.match(result.stdout, /1 too-large/);
+  });
+  test('--allow-skips permits oversized text files and reports their count', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'big.txt'), 'x'.repeat(80) + GITHUB());
+    const result = run(['--allow-skips', '--max-file-bytes', '20', dir]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /skipped 1 file/);
+    assert.match(result.stdout, /1 too-large/);
+  });
+  test('JSON output reports oversized skip counts', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'big.txt'), 'x'.repeat(80) + GITHUB());
+    const result = run(['--allow-skips', '--max-file-bytes', '20', '--format', 'json', dir]);
+    assert.equal(result.status, 0);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.skippedCount, 1);
+    assert.equal(parsed.tooLargeCount, 1);
+    assert.equal(parsed.incomplete, true);
+  });
+  test('oversized binary-looking prefixes exit nonzero by default', () => {
+    const dir = tempDir();
+    const prefix = Buffer.alloc(32, 1);
+    writeFileSync(join(dir, 'big.txt'), Buffer.concat([prefix, Buffer.from('x'.repeat(96))]));
+    const result = run(['--max-file-bytes', '32', dir]);
+    assert.equal(result.status, 3);
+    assert.match(result.stdout, /1 too-large/);
+  });
+  test('unreadable files exit nonzero by default', () => {
+    const dir = tempDir();
+    const file = join(dir, 'locked.txt');
+    writeFileSync(file, 'const answer = 42;');
+    chmodSync(file, 0);
+    const result = run([dir]);
+    assert.equal(result.status, 3);
+    assert.match(result.stdout, /skipped 1 file/);
+  });
+  test('baseline creation refuses an oversized binary-looking prefix', () => {
+    const dir = tempDir();
+    const baseline = join(dir, 'baseline.json');
+    const prefix = Buffer.alloc(32, 1);
+    writeFileSync(join(dir, 'big.txt'), Buffer.concat([prefix, Buffer.from('x'.repeat(96))]));
+    const result = run(['--write-baseline', baseline, '--max-file-bytes', '32', dir]);
+    assert.equal(result.status, 3);
+    assert.equal(existsSync(baseline), false);
+  });
+  test('baseline creation refuses unreadable coverage', () => {
+    const dir = tempDir();
+    const baseline = join(dir, 'baseline.json');
+    const file = join(dir, 'locked.txt');
+    writeFileSync(file, 'const answer = 42;');
+    chmodSync(file, 0);
+    const result = run(['--write-baseline', baseline, dir]);
+    assert.equal(result.status, 3);
+    assert.equal(existsSync(baseline), false);
   });
   test('CLI never prints raw secret values', () => {
     const value = GITHUB();

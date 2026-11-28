@@ -873,7 +873,7 @@ __internalDefine('src/scanner.mjs', function (__exports, __internalRequire) {
 // Directory and file scanner. Skips binary files, honours ignore files,
 // guards symlink loops and enforces a maximum file size.
 
-const { readFileSync, readdirSync, lstatSync, realpathSync, statSync } = require('node:fs');
+const { readdirSync, lstatSync, realpathSync, statSync, openSync, fstatSync, readSync, closeSync, constants } = require('node:fs');
 const { join, resolve, extname, relative, isAbsolute, sep, basename } = require('node:path');
 const { scanText } = __internalRequire('src/finder.mjs');
 const { loadIgnoreFiles, isIgnored, isAlwaysIgnored } = __internalRequire('src/ignore.mjs');
@@ -903,13 +903,102 @@ function isBinaryPath(path) {
   return BINARY_EXTENSIONS.has(extname(path).toLowerCase());
 }
 
+function isTooLargeSkip(entry) {
+  return Boolean(entry && (entry.reason === 'too-large' || entry.truncated === true));
+}
+
+function isIncompleteSkip(entry) {
+  return Boolean(entry && (
+    isTooLargeSkip(entry) ||
+    entry.reason === 'unreadable-file' ||
+    entry.reason === 'unreadable-directory' ||
+    entry.reason === 'non-regular-file' ||
+    entry.reason === 'changed-during-read'
+  ));
+}
+
+const NOFOLLOW_FLAG = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+const NONBLOCK_FLAG = typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
+const READONLY_NOFOLLOW = (typeof constants.O_RDONLY === 'number' ? constants.O_RDONLY : 0) | NOFOLLOW_FLAG | NONBLOCK_FLAG;
+
 function readTextFile(path, maxBytes) {
-  const stats = statSync(path);
-  if (!stats.isFile()) return null;
-  if (stats.size > maxBytes) return null;
-  const buffer = readFileSync(path);
-  if (looksBinary(buffer)) return null;
-  return buffer.toString('utf8');
+  let fd;
+  let observedSize;
+  let observedTruncated = false;
+  const observe = (stats) => {
+    observedSize = observedSize === undefined ? stats.size : Math.max(observedSize, stats.size);
+    observedTruncated = observedTruncated || stats.size > maxBytes;
+  };
+  try {
+    fd = openSync(path, READONLY_NOFOLLOW);
+    try {
+      const openedStats = fstatSync(fd);
+      observe(openedStats);
+      if (!openedStats.isFile()) {
+        return {
+          nonRegular: true,
+          truncated: observedTruncated,
+          size: observedSize,
+          scannedBytes: 0,
+        };
+      }
+      const bytesToRead = Math.min(openedStats.size, maxBytes);
+      let buffer = Buffer.alloc(bytesToRead);
+      let offset = 0;
+      while (offset < bytesToRead) {
+        const count = readSync(fd, buffer, offset, bytesToRead - offset, offset);
+        if (count === 0) break;
+        offset += count;
+      }
+      buffer = buffer.subarray(0, offset);
+      const probe = Buffer.alloc(1);
+      const extraUnread = readSync(fd, probe, 0, 1, offset) > 0;
+      if (extraUnread) {
+        observedSize = Math.max(observedSize, offset + 1);
+        observedTruncated = observedTruncated || offset + 1 > maxBytes;
+      }
+      const finalStats = fstatSync(fd);
+      observe(finalStats);
+      const shortRead = offset < bytesToRead;
+      const sizeChanged = finalStats.size !== openedStats.size || finalStats.size !== offset;
+      const changedDuringRead = extraUnread || shortRead || sizeChanged;
+      if (!finalStats.isFile()) {
+        return {
+          nonRegular: true,
+          truncated: observedTruncated,
+          size: observedSize,
+          scannedBytes: buffer.length,
+        };
+      }
+      if (looksBinary(buffer)) {
+        return {
+          binary: true,
+          truncated: observedTruncated,
+          changed: changedDuringRead,
+          size: observedSize,
+          scannedBytes: buffer.length,
+        };
+      }
+      return {
+        binary: false,
+        text: buffer.toString('utf8'),
+        truncated: observedTruncated,
+        changed: changedDuringRead,
+        size: observedSize,
+        scannedBytes: buffer.length,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (observedSize !== undefined && error && typeof error === 'object') {
+      error.secretsweepFileInfo = {
+        size: observedSize,
+        truncated: observedTruncated,
+      };
+    }
+    throw error;
+  }
 }
 
 function insideRoot(rootReal, identity) {
@@ -992,18 +1081,55 @@ function scanPath(target, options = {}) {
     }
     if (!stat.isFile()) return;
 
-    let text;
+    let file;
     try {
-      text = readTextFile(path, maxBytes);
-    } catch {
-      skipped.push({ path: relPath, reason: 'unreadable-file' });
+      file = readTextFile(identity, maxBytes);
+    } catch (error) {
+      const observed = error && typeof error === 'object' ? error.secretsweepFileInfo : undefined;
+      const observedSize = observed && Number.isFinite(observed.size) ? observed.size : 0;
+      const size = Math.max(stat.size, observedSize);
+      const entry = { path: relPath, reason: 'unreadable-file', size };
+      if (size > maxBytes || (observed && observed.truncated === true)) entry.truncated = true;
+      skipped.push(entry);
       return;
     }
-    if (text === null) {
-      skipped.push({ path: relPath, reason: stat.size > maxBytes ? 'too-large' : 'binary' });
+    if (file.nonRegular) {
+      const entry = { path: relPath, reason: 'non-regular-file', size: file.size };
+      if (file.truncated) {
+        entry.scannedBytes = file.scannedBytes;
+        entry.truncated = true;
+      }
+      skipped.push(entry);
       return;
     }
-    const findings = scanText(text, options);
+    if (file.binary) {
+      const reason = file.truncated ? 'too-large' : (file.changed ? 'changed-during-read' : 'binary');
+      const entry = { path: relPath, reason };
+      if (file.truncated || file.changed) {
+        entry.size = file.size;
+        entry.scannedBytes = file.scannedBytes;
+      }
+      if (file.truncated) entry.truncated = true;
+      skipped.push(entry);
+      return;
+    }
+    if (file.truncated) {
+      skipped.push({
+        path: relPath,
+        reason: 'too-large',
+        size: file.size,
+        scannedBytes: file.scannedBytes,
+        truncated: true,
+      });
+    } else if (file.changed) {
+      skipped.push({
+        path: relPath,
+        reason: 'changed-during-read',
+        size: file.size,
+        scannedBytes: file.scannedBytes,
+      });
+    }
+    const findings = scanText(file.text, options);
     for (const finding of findings) results.push({ ...finding, file: relPath });
   }
 
@@ -1012,7 +1138,17 @@ function scanPath(target, options = {}) {
   } else {
     visit(root, basename(root));
   }
-  return { findings: results, skipped, root };
+  const tooLargeCount = skipped.filter(isTooLargeSkip).length;
+  const truncated = tooLargeCount > 0;
+  return {
+    findings: results,
+    skipped,
+    root,
+    skippedCount: skipped.length,
+    tooLargeCount,
+    truncated,
+    incomplete: skipped.some(isIncompleteSkip),
+  };
 }
 
 function unquoteGitPath(value) {
@@ -1132,6 +1268,8 @@ function scanDiff(diff, options = {}) {
 }
 __exports.looksBinary = looksBinary;
 __exports.isBinaryPath = isBinaryPath;
+__exports.isTooLargeSkip = isTooLargeSkip;
+__exports.isIncompleteSkip = isIncompleteSkip;
 __exports.scanPath = scanPath;
 __exports.scanDiff = scanDiff;
 __exports.DEFAULT_MAX_FILE_BYTES = DEFAULT_MAX_FILE_BYTES;
@@ -1195,6 +1333,7 @@ __internalDefine('src/output.mjs', function (__exports, __internalRequire) {
 // contain raw secret values.
 
 const { VERSION } = __internalRequire('src/util.mjs');
+const { isIncompleteSkip, isTooLargeSkip } = __internalRequire('src/scanner.mjs');
 
 const SEVERITY_RANK = { low: 0, medium: 1, high: 2, critical: 3 };
 const SARIF_LEVEL = { low: 'warning', medium: 'warning', high: 'error', critical: 'error' };
@@ -1230,25 +1369,55 @@ function sarifArtifactUri(file) {
   return text.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
 
+function skippedMetadata(options) {
+  const skipped = Array.isArray(options.skipped) ? options.skipped : [];
+  const skippedCount = Number.isInteger(options.skippedCount) ? options.skippedCount : skipped.length;
+  const tooLargeCount = Number.isInteger(options.tooLargeCount)
+    ? options.tooLargeCount
+    : skipped.filter(isTooLargeSkip).length;
+  return { skipped, skippedCount, tooLargeCount };
+}
+
+function skippedSummary(options) {
+  const { skippedCount, tooLargeCount } = skippedMetadata(options);
+  if (skippedCount === 0) return '';
+  const noun = skippedCount === 1 ? 'file' : 'files';
+  const detail = tooLargeCount > 0 ? ` (${tooLargeCount} too-large)` : '';
+  return `secretsweep: skipped ${skippedCount} ${noun}${detail}`;
+}
+
 function formatText(findings, options = {}) {
+  const summary = skippedSummary(options);
   if (findings.length === 0) {
-    return options.cleanMessage || 'secretsweep: no secrets found\n';
+    let output = options.cleanMessage || 'secretsweep: no secrets found\n';
+    if (!output.endsWith('\n')) output += '\n';
+    return output + (summary ? `${summary}\n` : '');
   }
   const lines = [`secretsweep: ${findings.length} potential secret${findings.length === 1 ? '' : 's'} found`];
   for (const finding of findings) {
     const where = `${safeDisplay(finding.file || '<text>')}:${finding.line}:${finding.column}`;
     lines.push(`${where} [${safeDisplay(finding.severity)}] ${safeDisplay(finding.provider)} (${safeDisplay(finding.detector)}) ${safeDisplay(finding.redacted)} sha256:${finding.fingerprint.slice(0, 12)}`);
   }
+  if (summary) lines.push(summary);
   return lines.join('\n') + '\n';
 }
 
 function formatJson(findings, options = {}) {
+  const { skipped, skippedCount, tooLargeCount } = skippedMetadata(options);
+  const truncated = options.truncated === true || tooLargeCount > 0;
+  const incomplete = options.incomplete === true || truncated || skipped.some(isIncompleteSkip);
   return JSON.stringify({
     tool: 'secretsweep',
     version: VERSION,
     count: findings.length,
     findings,
-    ...(options.skipped ? { skipped: options.skipped } : {}),
+    ...(options.skipped ? {
+      skipped,
+      skippedCount,
+      tooLargeCount,
+      truncated,
+      incomplete,
+    } : {}),
   }, null, 2) + '\n';
 }
 
@@ -1344,6 +1513,8 @@ __exports.scanPath = __internalRequire('src/scanner.mjs').scanPath;
 __exports.scanDiff = __internalRequire('src/scanner.mjs').scanDiff;
 __exports.looksBinary = __internalRequire('src/scanner.mjs').looksBinary;
 __exports.isBinaryPath = __internalRequire('src/scanner.mjs').isBinaryPath;
+__exports.isTooLargeSkip = __internalRequire('src/scanner.mjs').isTooLargeSkip;
+__exports.isIncompleteSkip = __internalRequire('src/scanner.mjs').isIncompleteSkip;
 __exports.DEFAULT_MAX_FILE_BYTES = __internalRequire('src/scanner.mjs').DEFAULT_MAX_FILE_BYTES;
 __exports.readBaseline = __internalRequire('src/baseline.mjs').readBaseline;
 __exports.applyBaseline = __internalRequire('src/baseline.mjs').applyBaseline;

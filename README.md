@@ -4,7 +4,7 @@
 
 A zero-dependency secret and PII scanner for source trees and git diffs. It ships as both a CLI and a library, emits text, JSON or SARIF 2.1.0, supports baseline suppression, and never prints a raw secret value in a report.
 
-**359 tests**. Zero runtime dependencies. Node.js 18 or newer.
+**381 tests**. Zero runtime dependencies. Node.js 18 or newer.
 
 ## Why another scanner
 
@@ -47,8 +47,9 @@ Common options:
 | `--write-baseline <file>` | Write current findings as a baseline and exit 0. |
 | `--detectors <ids>` | Comma separated list of detector ids. |
 | `--severity <level>` | Minimum severity: low, medium, high or critical. |
-| `--max-file-bytes <n>` | Skip files larger than this many bytes. |
+| `--max-file-bytes <n>` | Scan at most this many bytes of each file. Larger files make the scan incomplete, even when their bounded prefix looks binary. |
 | `--exclude <pattern>` | Exclude a path prefix. Repeatable. |
+| `--allow-skips` | Allow incomplete file coverage without failing the scan. |
 | `--list-detectors` | Print all detector ids. |
 
 Exit codes:
@@ -58,6 +59,7 @@ Exit codes:
 | 0 | No findings, or a baseline was written. |
 | 1 | At least one finding. |
 | 2 | Invalid usage or an input error. |
+| 3 | Scan incomplete because file coverage was truncated or unreadable. |
 
 Examples:
 
@@ -118,7 +120,7 @@ Placeholder values such as `EXAMPLE`, `YOUR_API_KEY` and `changeme` are ignored 
 
 ## Ignoring files
 
-secretsweep reads `.gitignore` and `.secretsweepignore` at the scan root, including glob patterns, anchored patterns and negations. Ignore files larger than 1 MiB are rejected rather than loaded without a bound. It always skips `.git/`, `node_modules/`, common build directories and files whose bytes look binary, including NUL bytes and dense control characters. File extensions alone never hide otherwise readable text from the scanner. Symlink loops are detected and reported in the skip list, and symlinks resolving outside the scan root are not followed.
+secretsweep reads `.gitignore` and `.secretsweepignore` at the scan root, including glob patterns, anchored patterns and negations. Ignore files larger than 1 MiB are rejected rather than loaded without a bound. It always skips `.git/`, `node_modules/`, common build directories and files whose bytes look binary, including NUL bytes and dense control characters. File extensions alone never hide otherwise readable text from the scanner. Symlink loops are detected and reported in the skip list, and symlinks resolving outside the scan root are not followed. Files larger than `--max-file-bytes` keep that truncated state even when the bounded prefix looks binary, the file cannot be read, or the file grows during scanning. Type and size are verified on the same opened file descriptor used for reading, and a descriptor that is not a regular file is incomplete rather than a binary skip. Unreadable files and directories are incomplete coverage too. Incomplete scans fail closed with exit 3 unless `--allow-skips` is explicit.
 
 ## Contributing
 
