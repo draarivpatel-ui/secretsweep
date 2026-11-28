@@ -18,6 +18,8 @@ function tempDir() {
 }
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
+const chmodUnreadableTestOptions = { skip: process.platform === 'win32' };
+
 function run(args, stdin) {
   return spawnSync(process.execPath, [CLI, ...args], {
     input: stdin === undefined ? '' : stdin,
@@ -203,7 +205,7 @@ describe('CLI', () => {
     assert.equal(result.status, 3);
     assert.match(result.stdout, /1 too-large/);
   });
-  test('unreadable files exit nonzero by default', () => {
+  test('unreadable files exit nonzero by default', chmodUnreadableTestOptions, () => {
     const dir = tempDir();
     const file = join(dir, 'locked.txt');
     writeFileSync(file, 'const answer = 42;');
@@ -221,7 +223,7 @@ describe('CLI', () => {
     assert.equal(result.status, 3);
     assert.equal(existsSync(baseline), false);
   });
-  test('baseline creation refuses unreadable coverage', () => {
+  test('baseline creation refuses unreadable coverage', chmodUnreadableTestOptions, () => {
     const dir = tempDir();
     const baseline = join(dir, 'baseline.json');
     const file = join(dir, 'locked.txt');

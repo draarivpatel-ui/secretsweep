@@ -16,6 +16,8 @@ function tempDir() {
 }
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
+const chmodUnreadableTestOptions = { skip: process.platform === 'win32' };
+
 describe('scanPath', () => {
   test('rejects a nonexistent path', () => {
     assert.throws(() => scanPath('/nonexistent/secretsweep/path'), /cannot read/);
@@ -109,7 +111,7 @@ describe('scanPath', () => {
     assert.equal(result.truncated, true);
     assert.equal(result.incomplete, true);
   });
-  test('unreadable files are incomplete coverage', () => {
+  test('unreadable files are incomplete coverage', chmodUnreadableTestOptions, () => {
     const dir = tempDir();
     const file = join(dir, 'locked.txt');
     writeFileSync(file, 'x'.repeat(100));
@@ -122,7 +124,7 @@ describe('scanPath', () => {
     assert.equal(result.tooLargeCount, 1);
     assert.equal(result.incomplete, true);
   });
-  test('unreadable directories are incomplete coverage', () => {
+  test('unreadable directories are incomplete coverage', chmodUnreadableTestOptions, () => {
     const dir = tempDir();
     const nested = join(dir, 'nested');
     mkdirSync(nested);
