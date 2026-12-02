@@ -118,4 +118,20 @@ describe('ReDoS safety', () => {
       assert.ok(performance.now() - started < 5000, `case length ${input.length} timed out`);
     }
   });
+
+  test('analyzePattern handles adversarial pattern text quickly', () => {
+    const cases = [
+      '['.repeat(50000),
+      '(['.repeat(25000),
+      '{{'.repeat(25000),
+      '(?<!'.repeat(12500),
+    ];
+    for (const input of cases) {
+      const started = performance.now();
+      const report = analyzePattern(input);
+      const elapsed = performance.now() - started;
+      assert.equal(typeof report.safe, 'boolean');
+      assert.ok(elapsed < 1000, `pattern lint took ${elapsed.toFixed(0)} ms`);
+    }
+  });
 });

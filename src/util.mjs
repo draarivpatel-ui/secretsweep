@@ -89,6 +89,174 @@ export function positionAt(text, offset) {
   return { line, column };
 }
 
+const REGEX_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+function isRegexWhitespace(character) {
+  return REGEX_WHITESPACE.includes(character);
+}
+
+function isLineTerminator(character) {
+  return character === '\n' || character === '\r' || character === '\u2028' || character === '\u2029';
+}
+
+function hasVariableLengthLookbehind(source) {
+  const length = source.length;
+  const nextClose = new Array(length + 1).fill(length);
+  const nextQuantifier = new Array(length + 1).fill(length);
+  let close = length;
+  let quantifier = length;
+  for (let index = length - 1; index >= 0; index -= 1) {
+    const character = source[index];
+    if (character === ')') close = index;
+    if (character === '+' || character === '*' || character === '{') quantifier = index;
+    nextClose[index] = close;
+    nextQuantifier[index] = quantifier;
+  }
+  for (let index = 0; index + 4 <= length; index += 1) {
+    if (source.startsWith('(?<=', index) || source.startsWith('(?<!', index)) {
+      const bodyStart = index + 4;
+      if (nextClose[bodyStart] < length && nextQuantifier[bodyStart] < nextClose[bodyStart]) return true;
+    }
+  }
+  return false;
+}
+
+function hasStackedQuantifiers(source) {
+  const length = source.length;
+  const nextClosingBrace = new Array(length + 1).fill(length);
+  const nextNonWhitespace = new Array(length + 1).fill(length);
+  let closingBrace = length;
+  let nonWhitespace = length;
+  for (let index = length - 1; index >= 0; index -= 1) {
+    if (source[index] === '}') closingBrace = index;
+    if (!isRegexWhitespace(source[index])) nonWhitespace = index;
+    nextClosingBrace[index] = closingBrace;
+    nextNonWhitespace[index] = nonWhitespace;
+  }
+
+  const quantifierEnd = (index) => {
+    const character = source[index];
+    if (character === '*' || character === '+') return index + 1;
+    if (character !== '{') return -1;
+    const close = nextClosingBrace[index + 1];
+    return close < length ? close + 1 : -1;
+  };
+
+  for (let index = 0; index < length; index += 1) {
+    const end = quantifierEnd(index);
+    if (end === -1) continue;
+    const next = nextNonWhitespace[end];
+    if (next < length && quantifierEnd(next) !== -1) return true;
+  }
+  return false;
+}
+
+function closeGroupStates(states) {
+  if (states[0]) states[2] = true;
+  if (states[2]) states[5] = true;
+}
+
+function hasRepeatedGroupWithRepeat(source) {
+  const AFTER_OPEN = 0;
+  const PREFIX_MARK = 1;
+  const GROUP_BODY = 2;
+  const CLASS_BODY = 3;
+  const ESCAPED_CHARACTER = 4;
+  const INNER_QUANTIFIER = 5;
+  const AFTER_QUANTIFIER = 6;
+  const AFTER_CLOSE = 7;
+  const STATE_COUNT = 8;
+  let active = new Array(STATE_COUNT).fill(false);
+  let next = new Array(STATE_COUNT).fill(false);
+
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    next.fill(false);
+    for (let state = 0; state < STATE_COUNT; state += 1) {
+      if (!active[state]) continue;
+      switch (state) {
+        case AFTER_OPEN:
+          if (character === '?') next[PREFIX_MARK] = true;
+          break;
+        case PREFIX_MARK:
+          if (character === ':' || character === '=' || character === '!') next[GROUP_BODY] = true;
+          break;
+        case GROUP_BODY:
+          if (character !== '(' && character !== ')') {
+            next[GROUP_BODY] = true;
+            if (character === '[') next[CLASS_BODY] = true;
+            if (character === '\\') next[ESCAPED_CHARACTER] = true;
+          }
+          break;
+        case CLASS_BODY:
+          if (character === ']') next[INNER_QUANTIFIER] = true;
+          else next[CLASS_BODY] = true;
+          break;
+        case ESCAPED_CHARACTER:
+          if (!isLineTerminator(character)) next[INNER_QUANTIFIER] = true;
+          break;
+        case INNER_QUANTIFIER:
+          if (character === '*' || character === '+') next[AFTER_QUANTIFIER] = true;
+          break;
+        case AFTER_QUANTIFIER:
+          if (character === ')') next[AFTER_CLOSE] = true;
+          else if (character !== '(') next[AFTER_QUANTIFIER] = true;
+          break;
+        case AFTER_CLOSE:
+          if (character === '*' || character === '+' || character === '{') return true;
+          break;
+      }
+    }
+    if (character === '(') next[AFTER_OPEN] = true;
+    closeGroupStates(next);
+    const previous = active;
+    active = next;
+    next = previous;
+  }
+  return false;
+}
+
+function replaceCharacterClasses(source) {
+  const length = source.length;
+  const nextClosingBracket = new Array(length + 1).fill(length);
+  let closingBracket = length;
+  for (let index = length - 1; index >= 0; index -= 1) {
+    if (source[index] === ']') closingBracket = index;
+    nextClosingBracket[index] = closingBracket;
+  }
+
+  const output = [];
+  let index = 0;
+  while (index < length) {
+    if (source[index] === '[') {
+      const close = nextClosingBracket[index + 1];
+      if (close < length) {
+        output.push('A');
+        index = close + 1;
+        continue;
+      }
+    }
+    output.push(source[index]);
+    index += 1;
+  }
+  return output.join('');
+}
+
+function replaceEscapeSequences(source) {
+  const output = [];
+  let index = 0;
+  while (index < source.length) {
+    if (source[index] === '\\' && index + 1 < source.length && !isLineTerminator(source[index + 1])) {
+      output.push('A');
+      index += 2;
+      continue;
+    }
+    output.push(source[index]);
+    index += 1;
+  }
+  return output.join('');
+}
+
 // Reject detector patterns whose structure could backtrack superlinearly.
 // Every shipped pattern uses bounded character classes and no nested repeats.
 export function analyzePattern(pattern) {
@@ -96,17 +264,16 @@ export function analyzePattern(pattern) {
   const reasons = [];
 
   if (/\\[1-9]/.test(source)) reasons.push('backreference');
-  if (/\(\?<[=!][^)]*[+*{][^)]*\)/.test(source)) reasons.push('variable-length lookbehind');
-  if (/(\*|\+|\{[^}]*\})\s*(\*|\+|\{[^}]*\})/.test(source)) reasons.push('stacked quantifiers');
+  if (hasVariableLengthLookbehind(source)) reasons.push('variable-length lookbehind');
+  if (hasStackedQuantifiers(source)) reasons.push('stacked quantifiers');
 
   // A group that contains a repeat and is itself repeated is the classic
   // quadratic pattern: ([A-Za-z0-9]+)+. Scan group bodies with a shallow check.
-  const nested = /\((?:\?:|\?=|\?!)?[^()]*?(?:\[[^\]]*\]|\\.)?[*+][^()]*?\)[*+{]/g;
-  if (nested.test(source)) reasons.push('repeated group containing a repeat');
+  if (hasRepeatedGroupWithRepeat(source)) reasons.push('repeated group containing a repeat');
 
   // Strip character classes and escapes before checking for any remaining
   // unbounded repeat that follows an unbounded repeat.
-  source = source.replace(/\[[^\]]*\]/g, 'A').replace(/\\./g, 'A');
+  source = replaceEscapeSequences(replaceCharacterClasses(source));
   if (/(?:A|[)\w])\+[*+]/.test(source)) reasons.push('stacked quantifiers');
 
   return { safe: reasons.length === 0, reasons: [...new Set(reasons)] };
