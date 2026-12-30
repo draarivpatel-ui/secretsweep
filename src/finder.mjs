@@ -52,7 +52,11 @@ function inlineSuppressions(text, starts) {
 }
 
 // They find a value by its key or its shape and cannot say whose secret it is.
-export const GENERIC_DETECTORS = new Set(['generic-secret-assignment', 'high-entropy-generic']);
+const GENERIC_DETECTORS = new Set(['generic-secret-assignment', 'high-entropy-generic']);
+
+// Up to 1.1.0 the first detector by name was kept. The baseline still needs
+// that name, and a symbol keeps it out of every report.
+export const OLD_NAME = Symbol('detector name up to 1.1.0');
 
 function scanTextImpl(text, options = {}, filePath = null) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
@@ -104,13 +108,14 @@ function scanTextImpl(text, options = {}, filePath = null) {
   findings.sort((a, b) => a.line - b.line || a.column - b.column ||
     GENERIC_DETECTORS.has(a.detector) - GENERIC_DETECTORS.has(b.detector) ||
     a.detector.localeCompare(b.detector) || a.fingerprint.localeCompare(b.fingerprint));
-  const seen = new Set();
-  return findings.filter((finding) => {
+  const kept = new Map();
+  for (const finding of findings) {
     const key = `${finding.line}:${finding.column}:${finding.fingerprint}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    const first = kept.get(key);
+    if (!first) kept.set(key, finding);
+    else if (finding.detector.localeCompare(first[OLD_NAME] || first.detector) < 0) first[OLD_NAME] = finding.detector;
+  }
+  return [...kept.values()];
 }
 
 export function scanText(text, options = {}) {
