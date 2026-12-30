@@ -77,6 +77,13 @@ describe('scanText', () => {
     const findings = scanText(text, { detectors: ['anthropic-api-key', 'openai-api-key'] });
     assert.equal(new Set(findings.map((f) => f.fingerprint)).size, findings.length);
   });
+  test('a named provider wins over the generic detectors', () => {
+    const mixed = Array.from({ length: 36 }, (_, i) => ((i * 17 + 3) % 36).toString(36)).join('');
+    const [finding, ...rest] = scanText(`GITHUB_TOKEN=ghp_${mixed}`);
+    assert.equal(rest.length, 0);
+    assert.equal(finding.detector, 'github-pat');
+    assert.equal(finding.severity, 'high');
+  });
   test('findings have all required fields', () => {
     const finding = scanText(GITHUB())[0];
     for (const key of ['detector', 'provider', 'name', 'severity', 'line', 'column', 'redacted', 'fingerprint']) {

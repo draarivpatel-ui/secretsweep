@@ -29,6 +29,12 @@ describe('baseline', () => {
   test('baselineKey includes the detector', () => {
     assert.notEqual(baselineKey(finding('a.js', 'x', 'abc')), baselineKey(finding('a.js', 'y', 'abc')));
   });
+  test('an entry under a generic name covers the same secret with its provider name', () => {
+    const keys = new Set([baselineKey(finding('a.js', 'generic-secret-assignment', 'abc'))]);
+    const named = finding('a.js', 'github-pat', 'abc');
+    assert.deepEqual(applyBaseline([named], keys), []);
+    assert.equal(applyBaseline([{ ...named, file: 'b.js' }, { ...named, fingerprint: 'def' }], keys).length, 2);
+  });
   test('writeBaseline returns entry count', () => {
     const path = join(tempDir(), 'baseline.json');
     assert.equal(writeBaseline(path, [finding('a.js', 'x', 'abc'), finding('b.js', 'y', 'def')]), 2);

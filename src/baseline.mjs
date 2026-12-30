@@ -3,6 +3,7 @@
 // suppressed; new findings are still reported.
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { GENERIC_DETECTORS } from './finder.mjs';
 import { fingerprint } from './util.mjs';
 
 export function baselineKey(finding) {
@@ -36,7 +37,10 @@ export function readBaseline(path) {
 
 export function applyBaseline(findings, keys) {
   if (!keys) return findings;
-  return findings.filter((finding) => !keys.has(baselineKey(finding)));
+  // Up to 1.1.0 a secret that a generic detector also saw was written under the
+  // generic name. Such an entry still covers the same secret in the same file.
+  return findings.filter((finding) => ![finding.detector, ...GENERIC_DETECTORS]
+    .some((detector) => keys.has(baselineKey({ ...finding, detector }))));
 }
 
 export function writeBaseline(path, findings) {

@@ -780,6 +780,9 @@ function inlineSuppressions(text, starts) {
   return suppressions;
 }
 
+// They find a value by its key or its shape and cannot say whose secret it is.
+const GENERIC_DETECTORS = new Set(['generic-secret-assignment', 'high-entropy-generic']);
+
 function scanText(text, options = {}) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
   const enabled = new Set(options.detectors || detectors.map((d) => d.id));
@@ -825,8 +828,10 @@ function scanText(text, options = {}) {
   }
 
   // Deterministic ordering and de-duplication of the same secret found by
-  // multiple overlapping detectors on the same line.
+  // multiple overlapping detectors on the same line. The first one is kept, so
+  // a detector that names the provider goes before the two generic ones.
   findings.sort((a, b) => a.line - b.line || a.column - b.column ||
+    GENERIC_DETECTORS.has(a.detector) - GENERIC_DETECTORS.has(b.detector) ||
     a.detector.localeCompare(b.detector) || a.fingerprint.localeCompare(b.fingerprint));
   const seen = new Set();
   return findings.filter((finding) => {
@@ -837,6 +842,7 @@ function scanText(text, options = {}) {
   });
 }
 __exports.scanText = scanText;
+__exports.GENERIC_DETECTORS = GENERIC_DETECTORS;
 });
 __internalDefine('src/ignore.mjs', function (__exports, __internalRequire) {
 // ---- src/ignore.mjs ----
@@ -1515,6 +1521,7 @@ __internalDefine('src/baseline.mjs', function (__exports, __internalRequire) {
 // suppressed; new findings are still reported.
 
 const { readFileSync, writeFileSync } = require('node:fs');
+const { GENERIC_DETECTORS } = __internalRequire('src/finder.mjs');
 const { fingerprint } = __internalRequire('src/util.mjs');
 
 function baselineKey(finding) {
@@ -1548,7 +1555,10 @@ function readBaseline(path) {
 
 function applyBaseline(findings, keys) {
   if (!keys) return findings;
-  return findings.filter((finding) => !keys.has(baselineKey(finding)));
+  // Up to 1.1.0 a secret that a generic detector also saw was written under the
+  // generic name. Such an entry still covers the same secret in the same file.
+  return findings.filter((finding) => ![finding.detector, ...GENERIC_DETECTORS]
+    .some((detector) => keys.has(baselineKey({ ...finding, detector }))));
 }
 
 function writeBaseline(path, findings) {

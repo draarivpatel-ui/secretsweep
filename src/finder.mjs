@@ -51,6 +51,9 @@ function inlineSuppressions(text, starts) {
   return suppressions;
 }
 
+// They find a value by its key or its shape and cannot say whose secret it is.
+export const GENERIC_DETECTORS = new Set(['generic-secret-assignment', 'high-entropy-generic']);
+
 export function scanText(text, options = {}) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
   const enabled = new Set(options.detectors || detectors.map((d) => d.id));
@@ -96,8 +99,10 @@ export function scanText(text, options = {}) {
   }
 
   // Deterministic ordering and de-duplication of the same secret found by
-  // multiple overlapping detectors on the same line.
+  // multiple overlapping detectors on the same line. The first one is kept, so
+  // a detector that names the provider goes before the two generic ones.
   findings.sort((a, b) => a.line - b.line || a.column - b.column ||
+    GENERIC_DETECTORS.has(a.detector) - GENERIC_DETECTORS.has(b.detector) ||
     a.detector.localeCompare(b.detector) || a.fingerprint.localeCompare(b.fingerprint));
   const seen = new Set();
   return findings.filter((finding) => {
