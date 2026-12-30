@@ -326,7 +326,7 @@ function isRuntimeReference(value) {
 const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less|pyi?|ipynb|go|rs|java|kts?|scala|groovy|cs|vb|swift|mm?|cc?|cpp|cxx|hh?|hpp|rb|php|p[lm]|lua|r|jl|dart|exs?|erl|hs|ml|clj|zig|nim)$/i;
 
 function isReplacementMarker(value) {
-  return /^\$[A-Za-z][A-Za-z0-9._-]*\$$/.test(value) || /^\$\{[A-Za-z][A-Za-z0-9._-]*\}$/.test(value);
+  return /^\$[A-Za-z]+(?:[._-][A-Za-z]+)+\$$/.test(value) || /^\$\{[A-Za-z][A-Za-z0-9._-]*\}$/.test(value);
 }
 
 registerDetector({

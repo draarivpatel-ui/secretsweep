@@ -222,6 +222,7 @@ describe('provider detectors', () => {
     for (const line of [rustVariant, prose, replacement]) {
       assert.deepEqual(detect('generic-secret-assignment', line), [], line);
     }
+    assert.equal(detect('generic-secret-assignment', `DB_PASSWORD=${'$MyPass' + '123xK$'}`).length, 1, 'dollar signs around a password');
   });
   test('generic assignment accepts common secret names from env examples', () => {
     const names = [
