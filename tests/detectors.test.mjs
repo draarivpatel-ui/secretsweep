@@ -143,6 +143,47 @@ describe('provider detectors', () => {
     assert.equal(detect('gitlab-pat', 'glpat-' + A(19)).length, 0);
     assert.equal(detect('gitlab-pat', 'glpat-' + A(20) + '-').length, 0);
   });
+  test('GitLab routable token with version is found whole', () => {
+    // Format per GitLab design doc: <prefix><payload 27-300>.<version 2>.<length 2><crc32 7>
+    // https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/cells/routable_tokens/
+    const payload = R(30);
+    const token = 'glpat-' + payload + '.01.' + '0r' + '1ajj2i3';
+    const findings = detect('gitlab-pat', token);
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].detector, 'gitlab-pat');
+    // The whole token is one finding, not only its first part.
+    assert.equal(findings[0].redacted.endsWith('j2i3'), true);
+  });
+  test('GitLab routable token without version is found whole', () => {
+    const payload = R(30);
+    const token = 'glpat-' + payload + '.' + '0r1ajj2i3';
+    const findings = detect('gitlab-pat', token);
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].redacted.endsWith('j2i3'), true);
+  });
+  test('GitLab routable token at minimum and maximum payload length', () => {
+    const min = 'glpat-' + R(27) + '.00.' + '000000000';
+    const max = 'glpat-' + R(300) + '.zz.' + 'zzzzzzzzz';
+    assert.equal(detect('gitlab-pat', min).length, 1);
+    assert.equal(detect('gitlab-pat', max).length, 1);
+  });
+  test('GitLab routable token with malformed suffix is rejected', () => {
+    const payload = R(30);
+    // Wrong suffix length (8 instead of 9)
+    assert.equal(detect('gitlab-pat', 'glpat-' + payload + '.01.' + '0r1ajj2').length, 0);
+    // Uppercase in the base36 suffix
+    assert.equal(detect('gitlab-pat', 'glpat-' + payload + '.01.' + '0R1AJJ2I3').length, 0);
+    // Payload too short for routable (26, between classic 20 and routable 27)
+    assert.equal(detect('gitlab-pat', 'glpat-' + R(26) + '.01.' + '0r1ajj2i3').length, 0);
+    // Payload too long (301)
+    assert.equal(detect('gitlab-pat', 'glpat-' + R(301) + '.01.' + '0r1ajj2i3').length, 0);
+    // No dot suffix at all
+    assert.equal(detect('gitlab-pat', 'glpat-' + R(27)).length, 0);
+  });
+  test('GitLab classic token before a dot still matches the 20 byte form', () => {
+    const findings = detect('gitlab-pat', 'glpat-' + A(20) + '.txt');
+    assert.equal(findings.length, 1);
+  });
   test('PEM private key is detected', () => {
     const pem = '-----BEGIN RSA PRIVATE KEY-----\n' + A(64) + '\n-----END RSA PRIVATE KEY-----';
     const findings = detect('pem-private-key', pem);

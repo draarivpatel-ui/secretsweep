@@ -423,9 +423,14 @@ createPatternDetector({
   pattern: /\bgithub_pat_[A-Za-z0-9_]{40,255}\b/g,
 });
 
+// Classic: 20 characters. Routable: a payload of 27 to 300, a dot, often a
+// two character version and a dot, then length and checksum in 9 characters.
+// https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/cells/routable_tokens/
+// Other scanners, such as gitleaks, also know the form without a version.
+// The routable forms come first, so the whole token is hidden.
 createPatternDetector({
   id: 'gitlab-pat', provider: 'GitLab', name: 'GitLab personal access token', severity: high,
-  pattern: /\bglpat-[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/g,
+  pattern: /\bglpat-(?:[A-Za-z0-9_-]{27,300}\.[0-9a-z]{2}\.[0-9a-z]{9}|[A-Za-z0-9_-]{27,300}\.[0-9a-z]{9}|[A-Za-z0-9_-]{20})(?![A-Za-z0-9_-])/g,
 });
 
 createPatternDetector({
@@ -934,6 +939,8 @@ function scanTextImpl(text, options = {}, filePath = null) {
   const severityRank = { low: 0, medium: 1, high: 2, critical: 3 };
   const allowPlaceholder = options.allowPlaceholder === true;
   const findings = [];
+  const hitOf = new Map();
+  const named = new Map();
   const starts = lineStarts(text);
   const suppressions = inlineSuppressions(text, starts);
 
@@ -958,7 +965,11 @@ function scanTextImpl(text, options = {}, filePath = null) {
       if (suppression === true || (suppression instanceof Set && suppression.has(detector.id))) continue;
       const line = lineIndex + 1;
       const column = index - starts[lineIndex] + 1;
-      findings.push({
+      if (!GENERIC_DETECTORS.has(detector.id)) {
+        if (!named.has(index)) named.set(index, []);
+        named.get(index).push({ value, severity: detector.severity });
+      }
+      const finding = {
         detector: detector.id,
         provider: detector.provider,
         name: detector.name,
@@ -968,7 +979,9 @@ function scanTextImpl(text, options = {}, filePath = null) {
         redacted: maskValue(value),
         fingerprint: fingerprint(detector.id === 'pem-private-key' ? value.replace(/\r\n/g, '\n') : value),
         ...(hit.oldName && { [OLD_NAME]: hit.oldName }),
-      });
+      };
+      hitOf.set(finding, { index, value });
+      findings.push(finding);
     }
   }
 
@@ -980,6 +993,12 @@ function scanTextImpl(text, options = {}, filePath = null) {
     a.detector.localeCompare(b.detector) || a.fingerprint.localeCompare(b.fingerprint));
   const kept = new Map();
   for (const finding of findings) {
+    // A generic detector can stop at a dot and see only the first part of a
+    // token that a named detector found whole.
+    const { index, value } = hitOf.get(finding);
+    if (GENERIC_DETECTORS.has(finding.detector) && (named.get(index) || []).some((whole) =>
+      whole.value.length > value.length && whole.value.startsWith(value) &&
+      severityRank[whole.severity] >= severityRank[finding.severity])) continue;
     const key = `${finding.line}:${finding.column}:${finding.fingerprint}`;
     const first = kept.get(key);
     if (!first) kept.set(key, finding);
