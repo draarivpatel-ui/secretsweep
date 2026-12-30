@@ -5,6 +5,7 @@
 ### Added
 
 - Detectors for classic GitLab personal access tokens and DigitalOcean personal access tokens. Thank you, @Michelle632.
+- GitLab's longer personal access tokens (a payload, dots and a checksum) are found whole and reported once. A general detector often reported only the part before the first dot, so a baseline can report such a token once more.
 - `--show-skipped` lists the skipped files and the reasons after the text summary, and `--min-severity` is a second name for `--severity`. Thank you, @Michelle632.
 
 ### Changed
