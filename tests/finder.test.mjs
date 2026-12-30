@@ -96,11 +96,11 @@ describe('scanText', () => {
   });
   test('a general finding stays beside a named one that is weaker or holds another value', () => {
     const secret = 'aB3dE5gH7jK9mN1pQ2sT4uV6wX8yZ0cF';
-    const text = `TOKEN=${secret} more`;
+    const text = `TOKEN="${secret}" more`;
     const find = (id) => scanText(text, { detectors: ['generic-secret-assignment', id] }).map((f) => f.detector).sort();
     const at = text.indexOf(secret);
     registerDetector({ id: 'weak-named', severity: 'low', check: (t) => (t === text ? [{ value: t.slice(at), index: at }] : []) });
-    registerDetector({ id: 'other-value', severity: 'high', check: (t) => (t === text ? [{ value: 'x'.repeat(60), index: at }] : []) });
+    registerDetector({ id: 'other-value', severity: 'high', check: (t) => (t === text ? [{ value: 'cst' + secret + secret, index: at }] : []) });
     assert.deepEqual(find('weak-named'), ['generic-secret-assignment', 'weak-named']);
     assert.deepEqual(find('other-value'), ['generic-secret-assignment', 'other-value']);
   });
