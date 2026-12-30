@@ -51,6 +51,13 @@ function inlineSuppressions(text, starts) {
   return suppressions;
 }
 
+// They find a value by its key or its shape and cannot say whose secret it is.
+const GENERIC_DETECTORS = new Set(['generic-secret-assignment', 'high-entropy-generic']);
+
+// Up to 1.1.0 the first detector by name was kept. The baseline still needs
+// that name, and a symbol keeps it out of every report.
+export const OLD_NAME = Symbol('detector name up to 1.1.0');
+
 export function scanText(text, options = {}) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
   const enabled = new Set(options.detectors || detectors.map((d) => d.id));
@@ -96,14 +103,17 @@ export function scanText(text, options = {}) {
   }
 
   // Deterministic ordering and de-duplication of the same secret found by
-  // multiple overlapping detectors on the same line.
+  // multiple overlapping detectors on the same line. The first one is kept, so
+  // a detector that names the provider goes before the two generic ones.
   findings.sort((a, b) => a.line - b.line || a.column - b.column ||
+    GENERIC_DETECTORS.has(a.detector) - GENERIC_DETECTORS.has(b.detector) ||
     a.detector.localeCompare(b.detector) || a.fingerprint.localeCompare(b.fingerprint));
-  const seen = new Set();
-  return findings.filter((finding) => {
+  const kept = new Map();
+  for (const finding of findings) {
     const key = `${finding.line}:${finding.column}:${finding.fingerprint}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    const first = kept.get(key);
+    if (!first) kept.set(key, finding);
+    else if (finding.detector.localeCompare(first[OLD_NAME] || first.detector) < 0) first[OLD_NAME] = finding.detector;
+  }
+  return [...kept.values()];
 }

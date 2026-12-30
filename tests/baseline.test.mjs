@@ -29,6 +29,25 @@ describe('baseline', () => {
   test('baselineKey includes the detector', () => {
     assert.notEqual(baselineKey(finding('a.js', 'x', 'abc')), baselineKey(finding('a.js', 'y', 'abc')));
   });
+  test('an entry under the name of 1.1.0 covers the same secret, and nothing else', () => {
+    const value = 'ghp' + '_' + 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5';
+    const [named] = scanText(`GITHUB_TOKEN=${value}`);
+    assert.equal(named.detector, 'github-pat');
+    const old = new Set([baselineKey({ ...named, detector: 'generic-secret-assignment' })]);
+    assert.deepEqual(applyBaseline([named], old), []);
+    assert.deepEqual(applyBaseline([{ ...named, file: '' }], old), []);
+    assert.equal(applyBaseline([{ ...named, file: 'b.js' }], old).length, 1);
+    // Without its key the value was a github-pat before, too.
+    assert.equal(applyBaseline(scanText(`GH=${value}`), old).length, 1);
+    // An entry under a name that lost before never covered it.
+    assert.equal(applyBaseline([named], new Set([baselineKey({ ...named, detector: 'high-entropy-generic' })])).length, 1);
+    assert.doesNotMatch(JSON.stringify(named), /generic/);
+  });
+  test('an entry under a generic name does not cover a provider that already won its name', () => {
+    const [named] = scanText(`DO_TOKEN=${'dop' + '_v1_' + '0123456789abcdef'.repeat(4)}`);
+    assert.equal(named.detector, 'digitalocean-pat');
+    assert.equal(applyBaseline([named], new Set([baselineKey({ ...named, detector: 'generic-secret-assignment' })])).length, 1);
+  });
   test('writeBaseline returns entry count', () => {
     const path = join(tempDir(), 'baseline.json');
     assert.equal(writeBaseline(path, [finding('a.js', 'x', 'abc'), finding('b.js', 'y', 'def')]), 2);

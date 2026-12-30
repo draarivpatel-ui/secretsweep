@@ -3,6 +3,7 @@
 // suppressed; new findings are still reported.
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { OLD_NAME } from './finder.mjs';
 import { fingerprint } from './util.mjs';
 
 export function baselineKey(finding) {
@@ -36,7 +37,9 @@ export function readBaseline(path) {
 
 export function applyBaseline(findings, keys) {
   if (!keys) return findings;
-  return findings.filter((finding) => !keys.has(baselineKey(finding)));
+  // A secret written down up to 1.1.0 can stand there under its old name.
+  return findings.filter((finding) => !keys.has(baselineKey(finding)) &&
+    !(finding[OLD_NAME] && keys.has(baselineKey({ ...finding, detector: finding[OLD_NAME] }))));
 }
 
 export function writeBaseline(path, findings) {
