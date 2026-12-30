@@ -37,9 +37,12 @@ export function readBaseline(path) {
 
 export function applyBaseline(findings, keys) {
   if (!keys) return findings;
-  // Up to 1.1.0 a secret that a generic detector also saw was written under the
-  // generic name. Such an entry still covers the same secret in the same file.
-  return findings.filter((finding) => ![finding.detector, ...GENERIC_DETECTORS]
+  // Up to 1.1.0 the first detector by name won when several saw one secret, so a
+  // secret that now has its provider's name can stand there under a generic name
+  // that sorts before it. Only such an entry still covers the secret.
+  return findings.filter((finding) => ![...GENERIC_DETECTORS]
+    .filter((generic) => generic.localeCompare(finding.detector) < 0)
+    .concat(finding.detector)
     .some((detector) => keys.has(baselineKey({ ...finding, detector }))));
 }
 

@@ -35,6 +35,10 @@ describe('baseline', () => {
     assert.deepEqual(applyBaseline([named], keys), []);
     assert.equal(applyBaseline([{ ...named, file: 'b.js' }, { ...named, fingerprint: 'def' }], keys).length, 2);
   });
+  test('an entry under a generic name does not cover a provider that already won its name', () => {
+    const keys = new Set([baselineKey(finding('a.js', 'generic-secret-assignment', 'abc'))]);
+    assert.equal(applyBaseline([finding('a.js', 'digitalocean-pat', 'abc')], keys).length, 1);
+  });
   test('writeBaseline returns entry count', () => {
     const path = join(tempDir(), 'baseline.json');
     assert.equal(writeBaseline(path, [finding('a.js', 'x', 'abc'), finding('b.js', 'y', 'def')]), 2);
