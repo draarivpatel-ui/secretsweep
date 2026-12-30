@@ -31,9 +31,13 @@ createPatternDetector({
   pattern: /\bgithub_pat_[A-Za-z0-9_]{40,255}\b/g,
 });
 
+// Classic: 20 characters. Routable: a payload of 27 to 300, a dot, often a
+// two character version and a dot, then length and checksum in 9 characters.
+// https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/cells/routable_tokens/
+// The routable forms come first, so the whole token is hidden.
 createPatternDetector({
   id: 'gitlab-pat', provider: 'GitLab', name: 'GitLab personal access token', severity: high,
-  pattern: /\bglpat-[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/g,
+  pattern: /\bglpat-(?:[A-Za-z0-9_-]{27,300}\.[0-9a-z]{2}\.[0-9a-z]{9}|[A-Za-z0-9_-]{27,300}\.[0-9a-z]{9}|[A-Za-z0-9_-]{20})(?![A-Za-z0-9_-])/g,
 });
 
 createPatternDetector({
