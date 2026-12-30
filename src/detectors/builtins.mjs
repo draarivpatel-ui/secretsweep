@@ -286,12 +286,13 @@ function keyWords(key) {
 
 // Every other name with a secret word in it counts, however it is written.
 const STRONG_KEY_RE = /password|passwd|apikey|accesskey|privatekey|secretkey/;
-const ORDINARY_WORDS_RE = /(?:un)?author(?:ity|ities|itative|ship|s|i[sz]e[drs]?|i[sz]ing)?(?!i[sz]ation)|authenticat(?:e[ds]?|ors?|ing)|tokeni[sz](?:e[drs]?|ing|ation)|tokenomics|secret(?:ary|aries|ions?|ive)/g;
+const ORDINARY_END_RE = /(?:(?:un)?author(?:ity|ities|itative|ship|s|i[sz]e[drs]?|i[sz]ing)?|authenticat(?:e[ds]?|ors?|ing)|tokeni[sz](?:e[drs]?|ing|ation)|tokenomics|secret(?:ary|aries|ions?|ive))$/;
 
 function isSecretKeyName(key) {
   const words = keyWords(key);
-  if (STRONG_KEY_RE.test(words.join(''))) return true;
-  const rest = words.map((word) => word.replace(ORDINARY_WORDS_RE, ' ')).join(' ');
+  const joined = words.join('');
+  if (STRONG_KEY_RE.test(joined) || /keys?\d*$/.test(joined)) return true;
+  const rest = words.map((word) => word.replace(ORDINARY_END_RE, '')).join(' ');
   if (/secret|auth/.test(rest)) return true;
   return rest.includes('token') && !words.some((word) => word.startsWith('cancel'));
 }
@@ -322,7 +323,7 @@ function isRuntimeReference(value) {
 
 // Only in program code can an unquoted value be a variable or a call. Anywhere
 // else, or when the file is not known, it is a value.
-const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|pyi?|ipynb|go|rs|java|kts?|scala|groovy|cs|vb|swift|mm?|cc?|cpp|cxx|hh?|hpp|rb|php|p[lm]|lua|r|jl|dart|exs?|erl|hs|ml|clj|zig|nim)$/i;
+const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less|pyi?|ipynb|go|rs|java|kts?|scala|groovy|cs|vb|swift|mm?|cc?|cpp|cxx|hh?|hpp|rb|php|p[lm]|lua|r|jl|dart|exs?|erl|hs|ml|clj|zig|nim)$/i;
 
 function isReplacementMarker(value) {
   return /^\$[A-Za-z][A-Za-z0-9._-]*\$$/.test(value) || /^\$\{[A-Za-z][A-Za-z0-9._-]*\}$/.test(value);
@@ -411,23 +412,21 @@ function embeddedBinarySpans(text) {
 
 const NPM_PACKAGE_PATH_RE = /^(?:node_modules\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
 
-// A key counts as a package only by its folder or by the version behind it:
-// a list can have tokens as its keys.
-const VERSION_VALUE_RE = /^":\s*"(?:[~^<>=v]*\d+\.|\*"|latest"|(?:workspace|npm|file|link|github):|git\+)/;
+// Elsewhere a list can have tokens as its keys.
+const DEPENDENCY_FILE_RE = /(?:^|[\\/])(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/i;
 
-function isNpmPackageKey(text, index, value) {
+function isNpmPackageKey(text, index, value, path) {
   if (!NPM_PACKAGE_PATH_RE.test(value)) return false;
-  const after = text.slice(index + value.length, index + value.length + 40);
-  if (!after.startsWith('":')) return false;
+  if (!/^(?:@[^"'\s]{0,80})?["']?:/.test(text.slice(index + value.length, index + value.length + 84))) return false;
   const before = text.slice(Math.max(0, index - 15), index);
-  if (before.endsWith('"node_modules/@') || (before.endsWith('"') && value.startsWith('node_modules/'))) return true;
-  return /"@?$/.test(before) && VERSION_VALUE_RE.test(after);
+  return DEPENDENCY_FILE_RE.test(path || '') || before.endsWith('"node_modules/@') ||
+    (before.endsWith('"') && value.startsWith('node_modules/'));
 }
 
 registerDetector({
   id: 'high-entropy-generic', provider: 'Generic', name: 'High-entropy unlabelled token', severity: medium,
   pattern: WORD_RE,
-  check(text) {
+  check(text, context = {}) {
     const hits = [];
     const re = new RegExp(WORD_RE.source, 'g');
     const binarySpans = embeddedBinarySpans(text);
@@ -443,7 +442,7 @@ registerDetector({
       const inBinarySpan = binarySpanIndex < binarySpans.length &&
         match.index >= binarySpans[binarySpanIndex][0] && match.index < binarySpans[binarySpanIndex][1];
       if (!assigned || isChecksum(text, match.index) || isEmbeddedBinaryData(value) || inBinarySpan ||
-        isNpmPackageKey(text, match.index, value)) continue;
+        isNpmPackageKey(text, match.index, value, context.path)) continue;
       hits.push({ value, index: match.index });
     }
     return hits;

@@ -252,6 +252,7 @@ describe('provider detectors', () => {
       'CLIENTSECRET', 'AUTHTOKEN', 'dbPassword', 'db_password', 'DB-PASSWORD',
       'dbpassword2', 'dbsecrets2', 'apitokens2', 'dbauth1', 'myauthorization2',
       'authkey', 'TS_AUTHKEY', 'secretvalue', 'tokenvalue', 'secretstring', 'authorisation', 'authorpassword', 'authortoken',
+      'authorkey', 'author_key', 'tokenizerkey', 'postauthorkey', 'secretarykey', 'authorvalue',
       'authentication3', 'dbapikey9', 'awsaccesskey2', 'sshprivatekey7', 'secretkey4',
     ];
     const value = R(16);
@@ -295,7 +296,7 @@ describe('provider detectors', () => {
       for (const path of [null, '.env', '.env.local', 'app.properties', '.npmrc', 'deploy.yml', 'start.sh', 'Dockerfile', 'notes.md', 'conf.d/app']) {
         assert.equal(detect('generic-secret-assignment', line, path).length, 1, `${path}: ${line}`);
       }
-      for (const path of ['app.js', 'lib/App.TSX', 'a.py', 'main.go', 'x.rs']) {
+      for (const path of ['app.js', 'lib/App.TSX', 'a.py', 'main.go', 'x.rs', '_mixins.scss', 'Page.astro']) {
         assert.deepEqual(detect('generic-secret-assignment', line, path), [], `${path}: ${line}`);
       }
     }
@@ -372,19 +373,23 @@ describe('provider detectors', () => {
     ];
     for (const line of lines) assert.deepEqual(detect('high-entropy-generic', line), [], line);
   });
-  test('npm package paths used as object keys are not tokens', () => {
+  test('npm package names used as keys are not tokens', () => {
     const lower = (n) => Array.from({ length: n }, (_, i) => 'abcdefghijklmnopqrstuvwxyz0123456789'[(i * 11 + 5) % 36]).join('');
     const scope = lower(18);
     const name = lower(36);
-    const lines = [
-      `"node_modules/@${scope}/${name}": {`,
-      `"@${scope}/${name}": "1.0.0",`,
-      `"node_modules/${name}": {`,
-      `"${name}": "^1.0.0",`,
-    ];
-    for (const line of lines) assert.deepEqual(detect('high-entropy-generic', line), [], line);
-    assert.equal(detect('high-entropy-generic', `"${name}": { "user": 1 }`).length, 1, 'a list with tokens as keys');
-    assert.equal(detect('high-entropy-generic', `"${name}": "alice"`).length, 1, 'a list with tokens as keys');
+    for (const line of [`"node_modules/@${scope}/${name}": {`, `"node_modules/${name}": {`]) {
+      assert.deepEqual(detect('high-entropy-generic', line), [], line);
+    }
+    const files = {
+      'package.json': `"${name}": "^1.0.0",`,
+      'web/package-lock.json': `"@${scope}/${name}": "1.0.0",`,
+      'pnpm-lock.yaml': `  '@${scope}/${name}@7.1.0':`,
+    };
+    for (const [path, line] of Object.entries(files)) assert.deepEqual(detect('high-entropy-generic', line, path), [], path);
+    // Any other list can have tokens as its keys.
+    for (const line of [`"${name}": { "user": 1 }`, `"${name}": "alice"`, `"${name}": "1.0.0"`, `"${name}": "latest"`]) {
+      assert.equal(detect('high-entropy-generic', line, 'users.json').length, 1, line);
+    }
   });
   test('detection is case sensitive for provider prefixes', () => {
     assert.equal(detect('github-pat', 'GHP_' + A(36)).length, 0);
