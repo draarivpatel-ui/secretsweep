@@ -273,7 +273,7 @@ registerDetector({
   },
 });
 
-const ASSIGNMENT_PATTERN = /([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})[ \t]*[:=][ \t]*["']?([^\s"',;]{8,200})["']?/gi;
+const ASSIGNMENT_PATTERN = /([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})[ \t]*[:=](\s*)(["']?)([^\s"',;]{8,200})["']?/gi;
 
 function keyWords(key) {
   return String(key)
@@ -284,22 +284,41 @@ function keyWords(key) {
     .map((word) => word.toLowerCase());
 }
 
+const SECRET_KEY_WORDS = new Set([
+  'secret', 'token', 'auth', 'oauth', 'password', 'passwd',
+  'apikey', 'accesskey', 'privatekey', 'authorization', 'authentication',
+]);
+const COMPOUND_KEY_ENDINGS = new Set(['apikey', 'accesskey', 'privatekey']);
+
 function isSecretKeyName(key) {
   const words = keyWords(key);
-  if (words.length === 0) return false;
-  const compact = words.join('');
-  if (compact.includes('apikey') || compact.includes('accesskey') || compact.includes('privatekey')) return true;
-  if (compact.includes('password') || compact.includes('passwd')) return true;
-  if (compact === 'secret' || compact.endsWith('secret') || compact.startsWith('secretkey')) return true;
-  if ((compact === 'token' || compact.endsWith('token')) &&
-    !compact.startsWith('cancel') && !compact.includes('cancellation')) return true;
-  if (compact === 'auth' || compact.endsWith('auth')) return true;
-  return compact.endsWith('authorization') || compact.endsWith('authentication');
+  if (words.length === 0 || words.some((word) => word.startsWith('cancel'))) return false;
+  if (words.some((word) => SECRET_KEY_WORDS.has(word))) return true;
+  return words.some((word, index) => index + 1 < words.length && COMPOUND_KEY_ENDINGS.has(word + words[index + 1]));
+}
+
+const DOTTED_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
+const CODE_START_RE = /^([A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::)[A-Za-z_$][A-Za-z0-9_$]*)*)[(\[]/;
+const PARENTHESIZED_CODE_START_RE = /^\(([A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::)[A-Za-z_$][A-Za-z0-9_$]*)*)/;
+
+function looksLikeWordList(value) {
+  return value.split('.').every((part) => part.length < 8 || !/[A-Za-z]/.test(part) || !/\d/.test(part));
+}
+
+function looksLikeCodeIdentifier(name) {
+  return (name.match(/[A-Za-z]/g) || []).length >= 3;
 }
 
 function isRuntimeReference(value) {
-  if (/[()[\]]/.test(value)) return true;
-  return /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value);
+  const codeStart = CODE_START_RE.exec(value);
+  if (codeStart) return looksLikeCodeIdentifier(codeStart[1]);
+  const parenthesized = PARENTHESIZED_CODE_START_RE.exec(value);
+  if (parenthesized && (parenthesized[1].includes('.') || parenthesized[1].includes('::'))) {
+    return looksLikeCodeIdentifier(parenthesized[1]);
+  }
+  if (DOTTED_NAME_RE.test(value) && looksLikeWordList(value)) return true;
+  const withoutClosing = value.replace(/[)\]]+$/, '');
+  return withoutClosing !== value && DOTTED_NAME_RE.test(withoutClosing) && looksLikeWordList(withoutClosing);
 }
 
 function isReplacementMarker(value) {
@@ -315,12 +334,14 @@ registerDetector({
     let match;
     while ((match = re.exec(text)) !== null) {
       const key = match[1];
-      const value = match[2];
+      const gap = match[2];
+      const quote = match[3];
+      const value = match[4];
       const afterKey = match[0].slice(key.length);
       if (!value || !isSecretKeyName(key) || afterKey.startsWith('::') || isReplacementMarker(value)) continue;
+      if (gap.includes('\n') && (!quote || !/^[ \t]*(?:\r\n|\n)[ \t]*$/.test(gap))) continue;
       if (shannonEntropy(value) < 3.2) continue;
-      const valueOffset = match[0].lastIndexOf(value);
-      const quoted = valueOffset > 0 && (match[0][valueOffset - 1] === '"' || match[0][valueOffset - 1] === "'");
+      const quoted = quote === '"' || quote === "'";
       if (!quoted && isRuntimeReference(value)) continue;
       hits.push({ value, index: match.index + match[0].indexOf(value) });
     }

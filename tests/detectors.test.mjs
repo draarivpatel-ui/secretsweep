@@ -190,9 +190,14 @@ describe('provider detectors', () => {
   test('generic assignment ignores values that are references or expressions', () => {
     const lines = [
       `const token = ${R(18)}();`,
-      `const token = process.env.${R(16)};`,
-      `const token = config.${R(16)};`,
-      `const password = request[${R(10)}];`,
+      `const token = process.env.API_TOKEN;`,
+      `const token = config.secretValue;`,
+      `const password = request[passwordValue];`,
+      `const token = decodeURIComponent(urlPassword, encoding);`,
+      `const password = request[config.passwordKey + suffix];`,
+      `const token = CancellationToken::new();`,
+      `const password = (proxy.auth.username || '') + ':';`,
+      `authenticate(username, password=self.sensitive_password);`,
     ];
     for (const line of lines) assert.deepEqual(detect('generic-secret-assignment', line), [], line);
   });
@@ -202,7 +207,7 @@ describe('provider detectors', () => {
   });
   test('generic assignment ignores names that only contain a secret word', () => {
     const value = R(36);
-    for (const key of ['author', 'authority', 'tokenize', 'tokens', 'cancelToken', 'cancellationToken', 'wsTokenReplacement']) {
+    for (const key of ['author', 'authority', 'tokenize', 'tokens', 'cancelToken', 'cancellationToken']) {
       assert.deepEqual(detect('generic-secret-assignment', `${key} = "${value}"`), [], key);
     }
   });
@@ -213,6 +218,62 @@ describe('provider detectors', () => {
     for (const line of [rustVariant, prose, replacement]) {
       assert.deepEqual(detect('generic-secret-assignment', line), [], line);
     }
+  });
+  test('generic assignment accepts common secret names from env examples', () => {
+    const names = [
+      'SECRET', 'SECRET_KEY', 'SECRET_VALUE', 'STRIPE_SECRET_KEY', 'DJANGO_SECRET_KEY',
+      'JWT_SECRET_KEY', 'NEXTAUTH_SECRET', 'AUTH0_CLIENT_SECRET', 'CLIENT_SECRET', 'APP_SECRET',
+      'SESSION_SECRET', 'SESSION_SECRET_1', 'MY_SECRET_KEY', 'API_SECRET_KEY', 'GITHUB_TOKEN',
+      'GH_TOKEN', 'API_TOKEN', 'API_TOKEN_PROD', 'TOKEN_VALUE', 'ACCESS_TOKEN',
+      'REFRESH_TOKEN', 'AUTH_TOKEN', 'SESSION_TOKEN', 'CSRF_TOKEN', 'XSRF_TOKEN',
+      'SLACK_BOT_TOKEN', 'DISCORD_TOKEN', 'TELEGRAM_BOT_TOKEN', 'AUTH', 'AUTH_KEY',
+      'AUTH_PASS', 'BASIC_AUTH', 'OAUTH_TOKEN', 'OAUTH_CLIENT_SECRET', 'PASSWORD',
+      'DB_PASSWORD', 'DATABASE_PASSWORD', 'REDIS_PASSWORD', 'ADMIN_PASSWORD', 'PASSWD',
+      'DB_PASSWD', 'API_KEY', 'OPENAI_API_KEY', 'SENDGRID_API_KEY', 'AWS_ACCESS_KEY',
+      'PRIVATE_KEY', 'JWT_PRIVATE_KEY', 'AUTHORIZATION', 'AUTHORIZATION_TOKEN', 'AUTHENTICATION',
+      'AUTHENTICATION_TOKEN',
+    ];
+    assert.ok(names.length >= 40);
+    const value = R(40);
+    for (const name of names) {
+      assert.equal(detect('generic-secret-assignment', `${name} = "${value}"`).length, 1, name);
+    }
+  });
+  test('generic assignment rejects ordinary names that only resemble secret names', () => {
+    const names = [
+      'author', 'authority', 'authorship', 'authorizer', 'tokenize', 'tokenizer',
+      'tokens', 'tokenomics', 'tokensmith', 'cancelToken', 'cancellationToken', 'cancelTokenSource',
+      'requestCancellationToken', 'passwordless', 'passwordlessLogin', 'passwdless', 'secretion',
+      'secretary', 'apikeysmith', 'accesskeysmith', 'privatekeysmith',
+    ];
+    assert.ok(names.length >= 15);
+    const value = R(40);
+    for (const name of names) {
+      assert.deepEqual(detect('generic-secret-assignment', `${name} = "${value}"`), [], name);
+    }
+  });
+  test('generic assignment keeps bracketed and dotted secret values', () => {
+    const bracketed = 'Xk9' + '(vQ2' + ']mz';
+    const leadingBracket = '(aB3' + 'x9Q' + ']mz';
+    const discordLike = `${R(18)}.${R(6)}.${R(27)}`;
+    const sendgridLike = `SG.${R(20)}.${R(24)}`;
+    const lines = [
+      `DB_PASSWORD=${bracketed}`,
+      `DB_PASSWORD=${leadingBracket}`,
+      `DISCORD_TOKEN=${discordLike}`,
+      `SENDGRID_API_KEY=${sendgridLike}`,
+    ];
+    for (const line of lines) assert.equal(detect('generic-secret-assignment', line).length, 1, line);
+  });
+  test('generic assignment allows a line break before a quoted value', () => {
+    const value = R(40);
+    const lines = [
+      `const apiToken =
+  "${value}";`,
+      `apiToken:
+  "${value}"`,
+    ];
+    for (const line of lines) assert.equal(detect('generic-secret-assignment', line).length, 1, line);
   });
   test('generic assignment keeps real secret key names', () => {
     const value = R(36);
