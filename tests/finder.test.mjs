@@ -84,6 +84,15 @@ describe('scanText', () => {
     assert.equal(finding.detector, 'github-pat');
     assert.equal(finding.severity, 'high');
   });
+  test('the first part of a longer named token is no second finding', () => {
+    const token = 'glpat-' + 'aB3dE5gH7jK9mN1pQ2sT4uV6wX8yZ0cF' + '.01.0w1ajj2i3';
+    const findings = scanText(`TOKEN=${token}`);
+    assert.deepEqual(findings.map((f) => f.detector), ['gitlab-pat']);
+    assert.ok(findings[0].redacted.endsWith('j2i3'));
+    // Without the named detector the generic finding stays.
+    assert.equal(scanText(`TOKEN=${token}`, { detectors: ['high-entropy-generic'] }).length, 1);
+    assert.notEqual(scanText(`TOKEN=${token} # secretsweep:ignore gitlab-pat`).length, 0);
+  });
   test('findings have all required fields', () => {
     const finding = scanText(GITHUB())[0];
     for (const key of ['detector', 'provider', 'name', 'severity', 'line', 'column', 'redacted', 'fingerprint']) {
