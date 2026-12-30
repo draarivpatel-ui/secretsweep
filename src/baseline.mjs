@@ -3,7 +3,7 @@
 // suppressed; new findings are still reported.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { GENERIC_DETECTORS } from './finder.mjs';
+import { OLD_NAME } from './finder.mjs';
 import { fingerprint } from './util.mjs';
 
 export function baselineKey(finding) {
@@ -37,13 +37,9 @@ export function readBaseline(path) {
 
 export function applyBaseline(findings, keys) {
   if (!keys) return findings;
-  // Up to 1.1.0 the first detector by name won when several saw one secret, so a
-  // secret that now has its provider's name can stand there under a generic name
-  // that sorts before it. Only such an entry still covers the secret.
-  return findings.filter((finding) => ![...GENERIC_DETECTORS]
-    .filter((generic) => generic.localeCompare(finding.detector) < 0)
-    .concat(finding.detector)
-    .some((detector) => keys.has(baselineKey({ ...finding, detector }))));
+  // A secret written down up to 1.1.0 can stand there under its old name.
+  return findings.filter((finding) => !keys.has(baselineKey(finding)) &&
+    !(finding[OLD_NAME] && keys.has(baselineKey({ ...finding, detector: finding[OLD_NAME] }))));
 }
 
 export function writeBaseline(path, findings) {

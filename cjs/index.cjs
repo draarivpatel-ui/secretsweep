@@ -783,6 +783,10 @@ function inlineSuppressions(text, starts) {
 // They find a value by its key or its shape and cannot say whose secret it is.
 const GENERIC_DETECTORS = new Set(['generic-secret-assignment', 'high-entropy-generic']);
 
+// Up to 1.1.0 the first detector by name was kept. The baseline still needs
+// that name, and a symbol keeps it out of every report.
+const OLD_NAME = Symbol('detector name up to 1.1.0');
+
 function scanText(text, options = {}) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
   const enabled = new Set(options.detectors || detectors.map((d) => d.id));
@@ -833,16 +837,17 @@ function scanText(text, options = {}) {
   findings.sort((a, b) => a.line - b.line || a.column - b.column ||
     GENERIC_DETECTORS.has(a.detector) - GENERIC_DETECTORS.has(b.detector) ||
     a.detector.localeCompare(b.detector) || a.fingerprint.localeCompare(b.fingerprint));
-  const seen = new Set();
-  return findings.filter((finding) => {
+  const kept = new Map();
+  for (const finding of findings) {
     const key = `${finding.line}:${finding.column}:${finding.fingerprint}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    const first = kept.get(key);
+    if (!first) kept.set(key, finding);
+    else if (finding.detector.localeCompare(first[OLD_NAME] || first.detector) < 0) first[OLD_NAME] = finding.detector;
+  }
+  return [...kept.values()];
 }
 __exports.scanText = scanText;
-__exports.GENERIC_DETECTORS = GENERIC_DETECTORS;
+__exports.OLD_NAME = OLD_NAME;
 });
 __internalDefine('src/ignore.mjs', function (__exports, __internalRequire) {
 // ---- src/ignore.mjs ----
@@ -1521,7 +1526,7 @@ __internalDefine('src/baseline.mjs', function (__exports, __internalRequire) {
 // suppressed; new findings are still reported.
 
 const { readFileSync, writeFileSync } = require('node:fs');
-const { GENERIC_DETECTORS } = __internalRequire('src/finder.mjs');
+const { OLD_NAME } = __internalRequire('src/finder.mjs');
 const { fingerprint } = __internalRequire('src/util.mjs');
 
 function baselineKey(finding) {
@@ -1555,13 +1560,9 @@ function readBaseline(path) {
 
 function applyBaseline(findings, keys) {
   if (!keys) return findings;
-  // Up to 1.1.0 the first detector by name won when several saw one secret, so a
-  // secret that now has its provider's name can stand there under a generic name
-  // that sorts before it. Only such an entry still covers the secret.
-  return findings.filter((finding) => ![...GENERIC_DETECTORS]
-    .filter((generic) => generic.localeCompare(finding.detector) < 0)
-    .concat(finding.detector)
-    .some((detector) => keys.has(baselineKey({ ...finding, detector }))));
+  // A secret written down up to 1.1.0 can stand there under its old name.
+  return findings.filter((finding) => !keys.has(baselineKey(finding)) &&
+    !(finding[OLD_NAME] && keys.has(baselineKey({ ...finding, detector: finding[OLD_NAME] }))));
 }
 
 function writeBaseline(path, findings) {
