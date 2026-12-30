@@ -424,6 +424,11 @@ createPatternDetector({
 });
 
 createPatternDetector({
+  id: 'gitlab-pat', provider: 'GitLab', name: 'GitLab personal access token', severity: high,
+  pattern: /\bglpat-[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/g,
+});
+
+createPatternDetector({
   id: 'github-oauth-token', provider: 'GitHub', name: 'GitHub OAuth token', severity: high,
   pattern: /\bgho_[A-Za-z0-9]{36}\b/g,
 });

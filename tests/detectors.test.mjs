@@ -65,6 +65,7 @@ describe('provider detectors', () => {
     ['aws-access-key-id', 'AKIA' + A(16)],
     ['github-pat', 'ghp_' + A(36)],
     ['github-fine-grained-pat', 'github_pat_' + A(40)],
+    ['gitlab-pat', 'glpat-' + A(18) + '_-'],
     ['github-oauth-token', 'gho_' + A(36)],
     ['stripe-secret-key', 'sk_live_' + A(24)],
     ['stripe-restricted-key', 'rk_live_' + A(24)],
@@ -123,6 +124,10 @@ describe('provider detectors', () => {
   test('new relic license key is detected', () => {
     const findings = detect('new-relic-license-key', 'license_key: ' + R(32));
     assert.equal(findings.length, 1);
+  });
+  test('GitLab rejects short and overlong token bodies', () => {
+    assert.equal(detect('gitlab-pat', 'glpat-' + A(19)).length, 0);
+    assert.equal(detect('gitlab-pat', 'glpat-' + A(20) + '-').length, 0);
   });
   test('PEM private key is detected', () => {
     const pem = '-----BEGIN RSA PRIVATE KEY-----\n' + A(64) + '\n-----END RSA PRIVATE KEY-----';
