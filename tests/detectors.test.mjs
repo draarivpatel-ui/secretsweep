@@ -5,6 +5,10 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { listDetectors, getDetector, registerDetector, createPatternDetector } from '../src/detectors/index.mjs';
 import { scanText } from '../src/finder.mjs';
+import { scanPath } from '../src/scanner.mjs';
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const A = (n) => 'A'.repeat(n);
 const D = (n) => '0'.repeat(n);
@@ -207,7 +211,7 @@ describe('provider detectors', () => {
   });
   test('generic assignment ignores names that only contain a secret word', () => {
     const value = R(36);
-    for (const key of ['author', 'authority', 'tokenize', 'tokens', 'cancelToken', 'cancellationToken']) {
+    for (const key of ['author', 'authority', 'tokenize', 'unauthorized', 'secretary', 'cancelToken', 'cancellationToken']) {
       assert.deepEqual(detect('generic-secret-assignment', `${key} = "${value}"`), [], key);
     }
   });
@@ -239,17 +243,68 @@ describe('provider detectors', () => {
       assert.equal(detect('generic-secret-assignment', `${name} = "${value}"`).length, 1, name);
     }
   });
+  test('generic assignment accepts compact and plural secret names', () => {
+    const names = [
+      'dbpassword', 'mysqlpassword', 'userpassword', 'accesstoken', 'authtoken',
+      'clientsecret', 'jwtsecret', 'apisecret', 'appsecret', 'secretkey',
+      'bottoken', 'refreshtoken', 'githubtoken', 'adminpasswd', 'password1',
+      'secret2', 'passwords', 'secrets', 'tokens', 'DBPASSWORD',
+      'CLIENTSECRET', 'AUTHTOKEN', 'dbPassword', 'db_password', 'DB-PASSWORD',
+      'dbpassword2', 'dbsecrets2', 'apitokens2', 'dbauth1', 'myauthorization2',
+      'authentication3', 'dbapikey9', 'awsaccesskey2', 'sshprivatekey7', 'secretkey4',
+    ];
+    const value = R(16);
+    for (const name of names) {
+      assert.equal(detect('generic-secret-assignment', `${name}=${value}`).length, 1, name);
+    }
+  });
+  test('generic assignment accepts quoted object keys', () => {
+    const value = R(16);
+    const lines = [
+      `"dbpassword": "${value}",`,
+      `'clientsecret': '${value}',`,
+    ];
+    for (const line of lines) assert.equal(detect('generic-secret-assignment', line).length, 1, line);
+  });
+  test('cancel names only suppress token-shaped secret names', () => {
+    const value = R(16);
+    for (const name of ['cancelToken', 'cancellationToken', 'cancel_token', 'cancelTokens']) {
+      assert.deepEqual(detect('generic-secret-assignment', `${name}=${value}`), [], name);
+    }
+    for (const name of ['cancelled_user_password', 'cancelledUserPassword', 'cancel_secret', 'cancelauth']) {
+      assert.equal(detect('generic-secret-assignment', `${name}=${value}`).length, 1, name);
+    }
+  });
   test('generic assignment rejects ordinary names that only resemble secret names', () => {
     const names = [
-      'author', 'authority', 'authorship', 'authorizer', 'tokenize', 'tokenizer',
-      'tokens', 'tokenomics', 'tokensmith', 'cancelToken', 'cancellationToken', 'cancelTokenSource',
-      'requestCancellationToken', 'passwordless', 'passwordlessLogin', 'passwdless', 'secretion',
-      'secretary', 'apikeysmith', 'accesskeysmith', 'privatekeysmith',
+      'author', 'authority', 'authorship', 'authorizer', 'authorize', 'authorisation',
+      'unauthorized', 'tokenize', 'tokenizer', 'tokenization', 'tokenomics', 'tokensmith',
+      'cancelToken', 'cancellationToken', 'cancelTokenSource', 'requestCancellationToken', 'secretion',
+      'secretary', 'secretive', 'authenticationbearer', 'oauthscope',
     ];
     assert.ok(names.length >= 15);
     const value = R(40);
     for (const name of names) {
       assert.deepEqual(detect('generic-secret-assignment', `${name} = "${value}"`), [], name);
+    }
+  });
+  test('plain value files keep unquoted values that look like references', () => {
+    const root = mkdtempSync(join(tmpdir(), 'secretsweep-value-file-'));
+    const line = 'DB_PASSWORD=config.secretValue';
+    try {
+      for (const fileName of ['.env', '.env.local', 'app.properties', 'app.ini', 'app.cfg', 'app.conf', '.npmrc', '.netrc']) {
+        const target = join(root, fileName);
+        writeFileSync(target, line + '\n');
+        const result = scanPath(root, { detectors: ['generic-secret-assignment'] });
+        assert.equal(result.findings.length, 1, fileName);
+        unlinkSync(target);
+      }
+      const source = join(root, 'app.js');
+      writeFileSync(source, line + '\n');
+      const result = scanPath(root, { detectors: ['generic-secret-assignment'] });
+      assert.deepEqual(result.findings, [], 'app.js');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
   test('generic assignment keeps bracketed and dotted secret values', () => {

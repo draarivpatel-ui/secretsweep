@@ -8,3 +8,4 @@
 - Checksums in lock files (`sha512-...` of npm, yarn, pnpm and bun, `h1:...` in `go.sum`) and in `integrity` attributes are no longer reported as unlabelled tokens. A `package-lock.json` gave one finding for each package.
 - Type declarations now cover the CommonJS entry point and pattern-only detectors under node16 module resolution.
 - Secret assignment checks keep ordinary secret names, dotted token values, passwords containing brackets, and quoted values written on the next line.
+- Compact secret names such as `dbpassword`, quoted object keys in JSON, and unquoted values in env and properties-style files are still reported.

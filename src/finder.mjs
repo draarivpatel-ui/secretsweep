@@ -51,7 +51,7 @@ function inlineSuppressions(text, starts) {
   return suppressions;
 }
 
-export function scanText(text, options = {}) {
+function scanTextImpl(text, options = {}, filePath = null) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
   const enabled = new Set(options.detectors || detectors.map((d) => d.id));
   const minSeverity = options.minSeverity || null;
@@ -67,7 +67,7 @@ export function scanText(text, options = {}) {
 
     let hits = [];
     try {
-      hits = detector.check(text) || [];
+      hits = filePath === null ? detector.check(text) || [] : detector.check(text, { path: filePath }) || [];
     } catch (error) {
       throw new Error(`detector ${detector.id} failed: ${error.message}`);
     }
@@ -106,4 +106,12 @@ export function scanText(text, options = {}) {
     seen.add(key);
     return true;
   });
+}
+
+export function scanText(text, options = {}) {
+  return scanTextImpl(text, options, null);
+}
+
+export function scanTextForPath(text, options = {}, filePath) {
+  return scanTextImpl(text, options, filePath);
 }

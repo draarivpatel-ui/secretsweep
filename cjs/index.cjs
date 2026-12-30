@@ -665,7 +665,7 @@ registerDetector({
   },
 });
 
-const ASSIGNMENT_PATTERN = /([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})[ \t]*[:=](\s*)(["']?)([^\s"',;]{8,200})["']?/gi;
+const ASSIGNMENT_PATTERN = /["']?([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})["']?[ \t]*[:=](\s*)(["']?)([^\s"',;]{8,200})["']?/gi;
 
 function keyWords(key) {
   return String(key)
@@ -676,17 +676,30 @@ function keyWords(key) {
     .map((word) => word.toLowerCase());
 }
 
-const SECRET_KEY_WORDS = new Set([
-  'secret', 'token', 'auth', 'oauth', 'password', 'passwd',
-  'apikey', 'accesskey', 'privatekey', 'authorization', 'authentication',
-]);
-const COMPOUND_KEY_ENDINGS = new Set(['apikey', 'accesskey', 'privatekey']);
+const STRONG_KEY_PART_RE = /(?:password|passwd|apikey|accesskey|privatekey|secretkey)/;
+const KEY_SECRET_SUFFIX_RE = /(authorization|authentication|secret|token|auth)s?\d*$/;
+const KEY_PAIR_ENDINGS = new Set(['apikey', 'accesskey', 'privatekey']);
+
+function secretWordKind(word) {
+  if (STRONG_KEY_PART_RE.test(word)) return 'strong';
+  const suffix = KEY_SECRET_SUFFIX_RE.exec(word);
+  if (!suffix) return null;
+  return suffix[1] === 'token' ? 'token' : 'strong';
+}
 
 function isSecretKeyName(key) {
   const words = keyWords(key);
-  if (words.length === 0 || words.some((word) => word.startsWith('cancel'))) return false;
-  if (words.some((word) => SECRET_KEY_WORDS.has(word))) return true;
-  return words.some((word, index) => index + 1 < words.length && COMPOUND_KEY_ENDINGS.has(word + words[index + 1]));
+  if (words.length === 0) return false;
+  const cancelling = words.some((word) => word.startsWith('cancel'));
+  let tokenSecret = false;
+  let otherSecret = false;
+  for (let index = 0; index < words.length; index++) {
+    const kind = secretWordKind(words[index]);
+    if (kind === 'token') tokenSecret = true;
+    if (kind === 'strong') otherSecret = true;
+    if (index + 1 < words.length && KEY_PAIR_ENDINGS.has(words[index] + words[index + 1])) otherSecret = true;
+  }
+  return otherSecret || (tokenSecret && !cancelling);
 }
 
 const DOTTED_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
@@ -713,6 +726,12 @@ function isRuntimeReference(value) {
   return withoutClosing !== value && DOTTED_NAME_RE.test(withoutClosing) && looksLikeWordList(withoutClosing);
 }
 
+function isPlainValueFile(path) {
+  const name = String(path || '').split(/[\\/]/).pop().toLowerCase();
+  return name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.netrc' ||
+    /\.(?:properties|ini|cfg|conf)$/.test(name);
+}
+
 function isReplacementMarker(value) {
   return /^\$[A-Za-z][A-Za-z0-9._-]*\$$/.test(value) || /^\$\{[A-Za-z][A-Za-z0-9._-]*\}$/.test(value);
 }
@@ -720,21 +739,22 @@ function isReplacementMarker(value) {
 registerDetector({
   id: 'generic-secret-assignment', provider: 'Generic', name: 'High-entropy secret assignment', severity: medium,
   pattern: ASSIGNMENT_PATTERN,
-  check(text) {
+  check(text, context = {}) {
     const hits = [];
     const re = new RegExp(ASSIGNMENT_PATTERN.source, 'gi');
+    const plainValueFile = isPlainValueFile(context.path);
     let match;
     while ((match = re.exec(text)) !== null) {
       const key = match[1];
       const gap = match[2];
       const quote = match[3];
       const value = match[4];
-      const afterKey = match[0].slice(key.length);
+      const afterKey = match[0].slice(match[0].indexOf(key) + key.length);
       if (!value || !isSecretKeyName(key) || afterKey.startsWith('::') || isReplacementMarker(value)) continue;
       if (gap.includes('\n') && (!quote || !/^[ \t]*(?:\r\n|\n)[ \t]*$/.test(gap))) continue;
       if (shannonEntropy(value) < 3.2) continue;
       const quoted = quote === '"' || quote === "'";
-      if (!quoted && isRuntimeReference(value)) continue;
+      if (!quoted && !plainValueFile && isRuntimeReference(value)) continue;
       hits.push({ value, index: match.index + match[0].indexOf(value) });
     }
     return hits;
@@ -906,7 +926,7 @@ function inlineSuppressions(text, starts) {
   return suppressions;
 }
 
-function scanText(text, options = {}) {
+function scanTextImpl(text, options = {}, filePath = null) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
   const enabled = new Set(options.detectors || detectors.map((d) => d.id));
   const minSeverity = options.minSeverity || null;
@@ -922,7 +942,7 @@ function scanText(text, options = {}) {
 
     let hits = [];
     try {
-      hits = detector.check(text) || [];
+      hits = filePath === null ? detector.check(text) || [] : detector.check(text, { path: filePath }) || [];
     } catch (error) {
       throw new Error(`detector ${detector.id} failed: ${error.message}`);
     }
@@ -962,7 +982,16 @@ function scanText(text, options = {}) {
     return true;
   });
 }
+
+function scanText(text, options = {}) {
+  return scanTextImpl(text, options, null);
+}
+
+function scanTextForPath(text, options = {}, filePath) {
+  return scanTextImpl(text, options, filePath);
+}
 __exports.scanText = scanText;
+__exports.scanTextForPath = scanTextForPath;
 });
 __internalDefine('src/ignore.mjs', function (__exports, __internalRequire) {
 // ---- src/ignore.mjs ----
@@ -1219,7 +1248,7 @@ __internalDefine('src/scanner.mjs', function (__exports, __internalRequire) {
 
 const { readdirSync, lstatSync, realpathSync, statSync, openSync, fstatSync, readSync, closeSync, constants } = require('node:fs');
 const { join, resolve, extname, relative, isAbsolute, sep, basename } = require('node:path');
-const { scanText } = __internalRequire('src/finder.mjs');
+const { scanText, scanTextForPath } = __internalRequire('src/finder.mjs');
 const { loadIgnoreFiles, isIgnored, isAlwaysIgnored } = __internalRequire('src/ignore.mjs');
 
 const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -1473,7 +1502,7 @@ function scanPath(target, options = {}) {
         scannedBytes: file.scannedBytes,
       });
     }
-    const findings = scanText(file.text, options);
+    const findings = scanTextForPath(file.text, options, relPath);
     for (const finding of findings) results.push({ ...finding, file: relPath });
   }
 
@@ -1562,7 +1591,7 @@ function scanDiff(diff, options = {}) {
   function flushBlock() {
     if (blockLines.length === 0) return;
     const text = blockLines.join('\n');
-    for (const finding of scanText(text, options)) {
+    for (const finding of scanTextForPath(text, options, currentFile)) {
       const localLine = Math.max(1, Math.min(finding.line, blockMap.length));
       findings.push({ ...finding, file: currentFile, line: blockMap[localLine - 1] || newLine });
     }
