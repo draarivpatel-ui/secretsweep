@@ -329,6 +329,17 @@ describe('provider detectors', () => {
     ];
     for (const line of lines) assert.equal(detect('generic-secret-assignment', line).length, 1, line);
   });
+  test('a value alone on the next line counts, a sentence that goes on does not', () => {
+    const value = R(18);
+    for (const text of [`password:\n  ${value}\n`, `db:\n  password:\r\n    ${value}`, `PASSWORD=\n${value}`]) {
+      for (const path of [null, 'app.yml', '.env', 'notes.md']) {
+        assert.equal(detect('generic-secret-assignment', text, path).length, 1, `${path}: ${text}`);
+      }
+    }
+    assert.deepEqual(detect('generic-secret-assignment', `password:\n  ${value} and more text\n`, 'notes.md'), []);
+    assert.deepEqual(detect('generic-secret-assignment', `password:\n\n${value}\n`, 'notes.md'), []);
+    assert.deepEqual(detect('generic-secret-assignment', `password:\n  ${value}\n`, 'app.ts'), []);
+  });
   test('generic assignment allows a line break before a quoted value', () => {
     const value = R(40);
     const lines = [

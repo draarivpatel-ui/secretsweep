@@ -344,11 +344,16 @@ registerDetector({
       const value = match[4];
       const afterKey = match[0].slice(match[0].indexOf(key) + key.length);
       if (!value || !isSecretKeyName(key) || afterKey.startsWith('::') || isReplacementMarker(value)) continue;
-      if (gap.includes('\n') && (!quote || !/^[ \t]*(?:\r\n|\n)[ \t]*$/.test(gap))) continue;
+      // Without quotes a value on the next line has to stand there alone: after a sentence comes more text.
+      if (!quote && gap.includes('\n') && (inCode || !/^[ \t]*\r?\n[ \t]*$/.test(gap) ||
+        !/^[ \t]*(?:\r?\n|$)/.test(text.slice(re.lastIndex, re.lastIndex + 100)))) continue;
       if (shannonEntropy(value) < 3.2) continue;
       const quoted = quote === '"' || quote === "'";
       if (!quoted && inCode && isRuntimeReference(value)) continue;
-      hits.push({ value, index: match.index + match[0].indexOf(value) });
+      const hit = { value, index: match.index + match[0].lastIndexOf(value) };
+      // Up to 1.1.0 only the other generic detector saw a value behind a quoted key.
+      if (/^["']/.test(afterKey)) hit.oldName = 'high-entropy-generic';
+      hits.push(hit);
     }
     return hits;
   },

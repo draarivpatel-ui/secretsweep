@@ -57,6 +57,7 @@ const GENERIC_DETECTORS = new Set(['generic-secret-assignment', 'high-entropy-ge
 // Up to 1.1.0 the first detector by name was kept. The baseline still needs
 // that name, and a symbol keeps it out of every report.
 export const OLD_NAME = Symbol('detector name up to 1.1.0');
+const oldName = (finding) => finding[OLD_NAME] || finding.detector;
 
 function scanTextImpl(text, options = {}, filePath = null) {
   if (typeof text !== 'string') throw new TypeError('scanText expects a string');
@@ -98,6 +99,7 @@ function scanTextImpl(text, options = {}, filePath = null) {
         column,
         redacted: maskValue(value),
         fingerprint: fingerprint(detector.id === 'pem-private-key' ? value.replace(/\r\n/g, '\n') : value),
+        ...(hit.oldName && { [OLD_NAME]: hit.oldName }),
       });
     }
   }
@@ -113,7 +115,7 @@ function scanTextImpl(text, options = {}, filePath = null) {
     const key = `${finding.line}:${finding.column}:${finding.fingerprint}`;
     const first = kept.get(key);
     if (!first) kept.set(key, finding);
-    else if (finding.detector.localeCompare(first[OLD_NAME] || first.detector) < 0) first[OLD_NAME] = finding.detector;
+    else if (oldName(finding).localeCompare(oldName(first)) < 0) first[OLD_NAME] = oldName(finding);
   }
   return [...kept.values()];
 }
