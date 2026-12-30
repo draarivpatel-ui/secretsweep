@@ -331,7 +331,7 @@ describe('provider detectors', () => {
   });
   test('a value alone on the next line counts, a sentence that goes on does not', () => {
     const value = R(18);
-    for (const text of [`password:\n  ${value}\n`, `db:\n  password:\r\n    ${value}`, `PASSWORD=\n${value}`]) {
+    for (const text of [`password:\n  ${value}\n`, `db:\n  password:\r\n    ${value}`, `PASSWORD=\n${value}`, `password:\n  ${value} # the test account\n`]) {
       for (const path of [null, 'app.yml', '.env', 'notes.md']) {
         assert.equal(detect('generic-secret-assignment', text, path).length, 1, `${path}: ${text}`);
       }

@@ -344,9 +344,9 @@ registerDetector({
       const value = match[4];
       const afterKey = match[0].slice(match[0].indexOf(key) + key.length);
       if (!value || !isSecretKeyName(key) || afterKey.startsWith('::') || isReplacementMarker(value)) continue;
-      // Without quotes a value on the next line has to stand there alone: after a sentence comes more text.
+      // Without quotes a value on the next line has to stand there alone, or before a comment: after a sentence comes more text.
       if (!quote && gap.includes('\n') && (inCode || !/^[ \t]*\r?\n[ \t]*$/.test(gap) ||
-        !/^[ \t]*(?:\r?\n|$)/.test(text.slice(re.lastIndex, re.lastIndex + 100)))) continue;
+        !/^[ \t]*(?:\r?\n|$|[ \t]#)/.test(text.slice(re.lastIndex, re.lastIndex + 100)))) continue;
       if (shannonEntropy(value) < 3.2) continue;
       const quoted = quote === '"' || quote === "'";
       if (!quoted && inCode && isRuntimeReference(value)) continue;
