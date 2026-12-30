@@ -1,6 +1,16 @@
 # Changelog
 
-## 1.1.1 (2026-12-30)
+## 1.2.0 (2026-12-30)
+
+### Added
+
+- Detectors for classic GitLab personal access tokens and DigitalOcean personal access tokens. Thank you, @Michelle632.
+- `--show-skipped` lists the skipped files and the reasons after the text summary, and `--min-severity` is a second name for `--severity`. Thank you, @Michelle632.
+
+### Changed
+
+- When a detector that names the provider and a generic detector find the same secret, the report now names the provider, with its severity: `GITHUB_TOKEN=ghp_...` is a GitHub token of severity high, no longer a "High-entropy secret assignment" of severity medium. The SARIF rule ids of these findings change with the name. Baselines written by 1.1.0 still cover them. A baseline written by this version reports them again when an older version reads it.
+- A private key keeps its fingerprint when the line endings of its file change between LF and CRLF. A key in a CRLF file that stands in a baseline is therefore reported once more. Thank you, @Michelle632.
 
 ### Fixed
 

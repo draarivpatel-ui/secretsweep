@@ -48,7 +48,7 @@ describe('CLI', () => {
   test('--version prints version', () => {
     const result = run(['--version']);
     assert.equal(result.status, 0);
-    assert.match(result.stdout, /^secretsweep 1\.1\.1\s*$/);
+    assert.match(result.stdout, /^secretsweep 1\.2\.0\s*$/);
   });
   test('-v prints version', () => {
     assert.equal(run(['-v']).status, 0);

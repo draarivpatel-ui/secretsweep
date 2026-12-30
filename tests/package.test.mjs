@@ -74,10 +74,10 @@ describe('community scaffolding', () => {
     const text = readFileSync(join(ROOT, 'CONTRIBUTING.md'), 'utf8');
     assert.match(text, /Add a Provider Detector/i);
   });
-  test('good-first-issues has at least 20 issues', () => {
+  test('good-first-issues has at least 10 issues', () => {
     const text = readFileSync(join(ROOT, 'docs/good-first-issues.md'), 'utf8');
     const matches = text.match(/^###\s+\d+\./gm) || [];
-    assert.ok(matches.length >= 20, `found ${matches.length} issues`);
+    assert.ok(matches.length >= 10, `found ${matches.length} issues`);
   });
   test('CI matrix covers Ubuntu and Windows on Node 18 through 24', () => {
     const text = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8');

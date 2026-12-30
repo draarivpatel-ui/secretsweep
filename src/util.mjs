@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto';
 
-export const VERSION = '1.1.1';
+export const VERSION = '1.2.0';
 
 export function fingerprint(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');

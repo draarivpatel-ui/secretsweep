@@ -1,6 +1,6 @@
 {
   "name": "@aarivbuildz/secretsweep",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Zero-dependency secret and PII scanner for source trees and git diffs, with SARIF output and baseline suppression.",
   "license": "MIT",
   "type": "module",
