@@ -4,7 +4,11 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { listDetectors, getDetector, registerDetector, createPatternDetector } from '../src/detectors/index.mjs';
-import { scanText } from '../src/finder.mjs';
+import { scanText, scanTextForPath } from '../src/finder.mjs';
+import { scanDiff, scanPath } from '../src/scanner.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const A = (n) => 'A'.repeat(n);
 const D = (n) => '0'.repeat(n);
@@ -13,8 +17,8 @@ const HEX = (n) => 'a'.repeat(n);
 const R = (n) => Array.from({ length: n }, (_, i) =>
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[(i * 17 + 3) % 62]).join('');
 
-function detect(id, text) {
-  return scanText(text, { detectors: [id] });
+function detect(id, text, path = null) {
+  return scanTextForPath(text, { detectors: [id] }, path);
 }
 
 describe('detector registry', () => {
@@ -118,6 +122,15 @@ describe('provider detectors', () => {
   test('database URI without password is ignored', () => {
     assert.equal(detect('db-uri-password', 'postgres://db.example.internal:5432/app').length, 0);
   });
+  test('database URIs on reserved documentation hosts are ignored', () => {
+    const password = R(16);
+    const lines = [
+      `postgres://user:${password}@example.com/app`,
+      `postgres://user:${password}@db.example.org/app`,
+      `postgres://user:${password}@service.example.net/app`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('db-uri-password', line), [], line);
+  });
   test('datadog key is detected', () => {
     const findings = detect('datadog-api-key', 'ddapikey: ' + '0123456789abcdef'.repeat(2));
     assert.equal(findings.length, 1);
@@ -178,6 +191,158 @@ describe('provider detectors', () => {
     const findings = detect('high-entropy-generic', 'secret="' + R(36) + '"');
     assert.equal(findings.length, 1);
   });
+  test('generic assignment ignores values that are references or expressions', () => {
+    const lines = [
+      `const token = ${R(18)}();`,
+      `const token = process.env.API_TOKEN;`,
+      `const token = config.secretValue;`,
+      `const password = request[passwordValue];`,
+      `const token = decodeURIComponent(urlPassword, encoding);`,
+      `const password = request[config.passwordKey + suffix];`,
+      `const token = CancellationToken::new();`,
+      `const password = (proxy.auth.username || '') + ':';`,
+      `authenticate(username, password=self.sensitive_password);`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('generic-secret-assignment', line, 'app.js'), [], line);
+  });
+  test('generic assignment keeps a quoted dotted literal', () => {
+    const value = `${R(12)}.${R(12)}.${R(12)}`;
+    assert.equal(detect('generic-secret-assignment', `api_key = "${value}"`).length, 1);
+  });
+  test('generic assignment ignores names that only contain a secret word', () => {
+    const value = R(36);
+    for (const key of ['author', 'authority', 'tokenize', 'unauthorized', 'secretary', 'cancelToken', 'cancellationToken']) {
+      assert.deepEqual(detect('generic-secret-assignment', `${key} = "${value}"`), [], key);
+    }
+  });
+  test('generic assignment ignores prose continuations, scope paths and replacement markers', () => {
+    const rustVariant = `Token::${'Variant' + R(18)} => 1,`;
+    const prose = '- Encrypt a file with a prompt for the password:\n\n`ansible-vault create {{path/to/file}}`';
+    const replacement = '<replace token="$next-version$" value="1.0" />';
+    for (const line of [rustVariant, prose, replacement]) {
+      assert.deepEqual(detect('generic-secret-assignment', line), [], line);
+    }
+  });
+  test('generic assignment accepts common secret names from env examples', () => {
+    const names = [
+      'SECRET', 'SECRET_KEY', 'SECRET_VALUE', 'STRIPE_SECRET_KEY', 'DJANGO_SECRET_KEY',
+      'JWT_SECRET_KEY', 'NEXTAUTH_SECRET', 'AUTH0_CLIENT_SECRET', 'CLIENT_SECRET', 'APP_SECRET',
+      'SESSION_SECRET', 'SESSION_SECRET_1', 'MY_SECRET_KEY', 'API_SECRET_KEY', 'GITHUB_TOKEN',
+      'GH_TOKEN', 'API_TOKEN', 'API_TOKEN_PROD', 'TOKEN_VALUE', 'ACCESS_TOKEN',
+      'REFRESH_TOKEN', 'AUTH_TOKEN', 'SESSION_TOKEN', 'CSRF_TOKEN', 'XSRF_TOKEN',
+      'SLACK_BOT_TOKEN', 'DISCORD_TOKEN', 'TELEGRAM_BOT_TOKEN', 'AUTH', 'AUTH_KEY',
+      'AUTH_PASS', 'BASIC_AUTH', 'OAUTH_TOKEN', 'OAUTH_CLIENT_SECRET', 'PASSWORD',
+      'DB_PASSWORD', 'DATABASE_PASSWORD', 'REDIS_PASSWORD', 'ADMIN_PASSWORD', 'PASSWD',
+      'DB_PASSWD', 'API_KEY', 'OPENAI_API_KEY', 'SENDGRID_API_KEY', 'AWS_ACCESS_KEY',
+      'PRIVATE_KEY', 'JWT_PRIVATE_KEY', 'AUTHORIZATION', 'AUTHORIZATION_TOKEN', 'AUTHENTICATION',
+      'AUTHENTICATION_TOKEN',
+    ];
+    assert.ok(names.length >= 40);
+    const value = R(40);
+    for (const name of names) {
+      assert.equal(detect('generic-secret-assignment', `${name} = "${value}"`).length, 1, name);
+    }
+  });
+  test('generic assignment accepts compact and plural secret names', () => {
+    const names = [
+      'dbpassword', 'mysqlpassword', 'userpassword', 'accesstoken', 'authtoken',
+      'clientsecret', 'jwtsecret', 'apisecret', 'appsecret', 'secretkey',
+      'bottoken', 'refreshtoken', 'githubtoken', 'adminpasswd', 'password1',
+      'secret2', 'passwords', 'secrets', 'tokens', 'DBPASSWORD',
+      'CLIENTSECRET', 'AUTHTOKEN', 'dbPassword', 'db_password', 'DB-PASSWORD',
+      'dbpassword2', 'dbsecrets2', 'apitokens2', 'dbauth1', 'myauthorization2',
+      'authkey', 'TS_AUTHKEY', 'secretvalue', 'tokenvalue', 'secretstring', 'authorisation', 'authorpassword', 'authortoken',
+      'authentication3', 'dbapikey9', 'awsaccesskey2', 'sshprivatekey7', 'secretkey4',
+    ];
+    const value = R(16);
+    for (const name of names) {
+      assert.equal(detect('generic-secret-assignment', `${name}=${value}`).length, 1, name);
+    }
+  });
+  test('generic assignment accepts quoted object keys', () => {
+    const value = R(16);
+    const lines = [
+      `"dbpassword": "${value}",`,
+      `'clientsecret': '${value}',`,
+    ];
+    for (const line of lines) assert.equal(detect('generic-secret-assignment', line).length, 1, line);
+  });
+  test('cancel names only suppress token-shaped secret names', () => {
+    const value = R(16);
+    for (const name of ['cancelToken', 'cancellationToken', 'cancel_token', 'cancelTokens']) {
+      assert.deepEqual(detect('generic-secret-assignment', `${name}=${value}`), [], name);
+    }
+    for (const name of ['cancelled_user_password', 'cancelledUserPassword', 'cancel_secret', 'cancelauth']) {
+      assert.equal(detect('generic-secret-assignment', `${name}=${value}`).length, 1, name);
+    }
+  });
+  test('generic assignment rejects ordinary names that only resemble secret names', () => {
+    const names = [
+      'author', 'authority', 'authorship', 'authorizer', 'authorize', 'authorised',
+      'unauthorized', 'tokenize', 'tokenizer', 'tokenization', 'tokenomics', 'authenticated',
+      'cancelToken', 'cancellationToken', 'cancelTokenSource', 'requestCancellationToken', 'secretion',
+      'secretary', 'secretive', 'postauthor', 'AUTHORS',
+    ];
+    assert.ok(names.length >= 15);
+    const value = R(40);
+    for (const name of names) {
+      assert.deepEqual(detect('generic-secret-assignment', `${name} = "${value}"`), [], name);
+    }
+  });
+  test('only program code can hold a reference in place of a value', () => {
+    const lines = ['DB_PASSWORD=config.secretValue', `password: ${'Tr0ub' + '4dor(3xYz'}`, `export API_TOKEN=${'hunter' + '[2]Xy9z'}`];
+    for (const line of lines) {
+      for (const path of [null, '.env', '.env.local', 'app.properties', '.npmrc', 'deploy.yml', 'start.sh', 'Dockerfile', 'notes.md', 'conf.d/app']) {
+        assert.equal(detect('generic-secret-assignment', line, path).length, 1, `${path}: ${line}`);
+      }
+      for (const path of ['app.js', 'lib/App.TSX', 'a.py', 'main.go', 'x.rs']) {
+        assert.deepEqual(detect('generic-secret-assignment', line, path), [], `${path}: ${line}`);
+      }
+    }
+  });
+  test('scanPath and scanDiff tell the detector the name of the file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'secretsweep-value-file-'));
+    const line = 'DB_PASSWORD=config.secretValue';
+    try {
+      writeFileSync(join(root, 'app.js'), line + '\n');
+      writeFileSync(join(root, '.env'), line + '\n');
+      assert.deepEqual(scanPath(root).findings.map((f) => f.file), ['.env']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    const diff = (file) => `--- a/${file}\n+++ b/${file}\n@@ -0,0 +1 @@\n+${line}\n`;
+    assert.equal(scanDiff(diff('.env')).length, 1);
+    assert.equal(scanDiff(diff('app.js')).length, 0);
+  });
+  test('generic assignment keeps bracketed and dotted secret values', () => {
+    const bracketed = 'Xk9' + '(vQ2' + ']mz';
+    const leadingBracket = '(aB3' + 'x9Q' + ']mz';
+    const discordLike = `${R(18)}.${R(6)}.${R(27)}`;
+    const sendgridLike = `SG.${R(20)}.${R(24)}`;
+    const lines = [
+      `DB_PASSWORD=${bracketed}`,
+      `DB_PASSWORD=${leadingBracket}`,
+      `DISCORD_TOKEN=${discordLike}`,
+      `SENDGRID_API_KEY=${sendgridLike}`,
+    ];
+    for (const line of lines) assert.equal(detect('generic-secret-assignment', line).length, 1, line);
+  });
+  test('generic assignment allows a line break before a quoted value', () => {
+    const value = R(40);
+    const lines = [
+      `const apiToken =
+  "${value}";`,
+      `apiToken:
+  "${value}"`,
+    ];
+    for (const line of lines) assert.equal(detect('generic-secret-assignment', line).length, 1, line);
+  });
+  test('generic assignment keeps real secret key names', () => {
+    const value = R(36);
+    for (const key of ['token', 'accessToken', 'clientSecret', 'secretKey', 'auth', 'authorization', 'password', 'apiKey']) {
+      assert.equal(detect('generic-secret-assignment', `${key} = "${value}"`).length, 1, key);
+    }
+  });
   test('checksums of lock files and pages are not tokens', () => {
     const lines = [
       `"integrity": "sha512-${R(86)}==",`,
@@ -193,6 +358,33 @@ describe('provider detectors', () => {
   test('something else behind the name of a hash is still reported', () => {
     const lines = [`"sha512-${R(40)}"`, `"sha512-${R(90)}"`, `"sha256-${R(43)}"`, `"h1:${R(40)}"`, `"${R(43)}="`];
     for (const line of lines) assert.equal(detect('high-entropy-generic', line).length, 1, line);
+  });
+  test('embedded base64 binary data is not a token', () => {
+    const pngHead = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]),
+      Buffer.from('IHDR'),
+      Buffer.alloc(64, 1),
+    ]).toString('base64');
+    const fontHead = Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(64, 1)]).toString('base64');
+    const lines = [
+      `"image/png": "${pngHead}${R(360)}"`,
+      `src: url("data:font/woff2;base64,${fontHead}${R(360)}") format("woff2")`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('high-entropy-generic', line), [], line);
+  });
+  test('npm package paths used as object keys are not tokens', () => {
+    const lower = (n) => Array.from({ length: n }, (_, i) => 'abcdefghijklmnopqrstuvwxyz0123456789'[(i * 11 + 5) % 36]).join('');
+    const scope = lower(18);
+    const name = lower(36);
+    const lines = [
+      `"node_modules/@${scope}/${name}": {`,
+      `"@${scope}/${name}": "1.0.0",`,
+      `"node_modules/${name}": {`,
+      `"${name}": "^1.0.0",`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('high-entropy-generic', line), [], line);
+    assert.equal(detect('high-entropy-generic', `"${name}": { "user": 1 }`).length, 1, 'a list with tokens as keys');
+    assert.equal(detect('high-entropy-generic', `"${name}": "alice"`).length, 1, 'a list with tokens as keys');
   });
   test('detection is case sensitive for provider prefixes', () => {
     assert.equal(detect('github-pat', 'GHP_' + A(36)).length, 0);
