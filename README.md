@@ -4,7 +4,7 @@
 
 A zero-dependency secret and PII scanner for source trees and git diffs. It ships as both a CLI and a library, emits text, JSON or SARIF 2.1.0, supports baseline suppression, and never prints a raw secret value in a report.
 
-**393 tests**. Zero runtime dependencies. Node.js 18 or newer.
+**434 tests**. Zero runtime dependencies. Node.js 18 or newer.
 
 ## Why another scanner
 
@@ -12,7 +12,7 @@ Most secret scanners pull in a dependency tree, print the token they just found 
 
 - No runtime dependencies. Install size is the source code.
 - Reports contain a masked preview and a SHA-256 fingerprint only.
-- 32 provider detectors plus high-entropy generic rules.
+- 34 provider detectors plus high-entropy generic rules.
 - Linear-time patterns. A ReDoS lint validates every detector at registration.
 - Deterministic output and exit codes, so diffs of reports are stable.
 
@@ -110,8 +110,8 @@ const { scanText } = require('@aarivbuildz/secretsweep');
 
 Run `secretsweep --list-detectors` for the exact ids. Built-in families include:
 
-- Cloud and infrastructure: AWS, Google Cloud, Datadog, New Relic, SonarQube.
-- Source control and CI: GitHub, GitLab-style tokens, npm, PyPI, Docker Hub.
+- Cloud and infrastructure: AWS, Google Cloud, DigitalOcean, Datadog, New Relic, SonarQube.
+- Source control and CI: GitHub, GitLab, npm, PyPI, Docker Hub.
 - Payments and messaging: Stripe, Square, Twilio, SendGrid, Mailgun, Mailchimp, Slack, Discord, Telegram.
 - AI providers: OpenAI, Anthropic, Hugging Face.
 - Data at rest: PEM private keys, database URIs with passwords, JWTs in configuration.

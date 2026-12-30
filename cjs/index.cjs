@@ -16,7 +16,7 @@ __internalDefine('src/util.mjs', function (__exports, __internalRequire) {
 
 const { createHash } = require('node:crypto');
 
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 
 function fingerprint(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');
