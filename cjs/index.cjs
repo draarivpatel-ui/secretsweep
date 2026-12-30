@@ -560,10 +560,18 @@ createPatternDetector({
   pattern: /\bsqu_[A-Za-z0-9]{40}\b/g,
 });
 
+function isDocumentationHost(host) {
+  const normalized = String(host).toLowerCase().replace(/\.$/, '');
+  return normalized === 'example' || normalized.endsWith('.example') ||
+    normalized === 'example.com' || normalized.endsWith('.example.com') ||
+    normalized === 'example.org' || normalized.endsWith('.example.org') ||
+    normalized === 'example.net' || normalized.endsWith('.example.net');
+}
+
 createPatternDetector({
   id: 'db-uri-password', provider: 'Database', name: 'Database URI with password', severity: high,
-  pattern: /\b([a-z][a-z0-9+.-]{0,31}):\/\/([^:\s/@]{1,128}):([^@\s/]{3,512})@/gi,
-  value: (m) => m[3],
+  pattern: /\b([a-z][a-z0-9+.-]{0,31}):\/\/([^:\s/@]{1,128}):([^@\s/]{3,512})@([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)/gi,
+  value: (m) => (isDocumentationHost(m[4]) ? null : m[3]),
 });
 
 // Running this pattern over the whole text rescans the rest of a long run from
@@ -657,7 +665,38 @@ registerDetector({
   },
 });
 
-const ASSIGNMENT_PATTERN = /([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})\s*[:=]\s*["']?([^\s"',;]{8,200})["']?/gi;
+const ASSIGNMENT_PATTERN = /([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})[ \t]*[:=][ \t]*["']?([^\s"',;]{8,200})["']?/gi;
+
+function keyWords(key) {
+  return String(key)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+}
+
+function isSecretKeyName(key) {
+  const words = keyWords(key);
+  if (words.length === 0) return false;
+  const compact = words.join('');
+  if (compact.includes('apikey') || compact.includes('accesskey') || compact.includes('privatekey')) return true;
+  if (compact.includes('password') || compact.includes('passwd')) return true;
+  if (compact === 'secret' || compact.endsWith('secret') || compact.startsWith('secretkey')) return true;
+  if ((compact === 'token' || compact.endsWith('token')) &&
+    !compact.startsWith('cancel') && !compact.includes('cancellation')) return true;
+  if (compact === 'auth' || compact.endsWith('auth')) return true;
+  return compact.endsWith('authorization') || compact.endsWith('authentication');
+}
+
+function isRuntimeReference(value) {
+  if (/[()[\]]/.test(value)) return true;
+  return /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value);
+}
+
+function isReplacementMarker(value) {
+  return /^\$[A-Za-z][A-Za-z0-9._-]*\$$/.test(value) || /^\$\{[A-Za-z][A-Za-z0-9._-]*\}$/.test(value);
+}
 
 registerDetector({
   id: 'generic-secret-assignment', provider: 'Generic', name: 'High-entropy secret assignment', severity: medium,
@@ -667,9 +706,14 @@ registerDetector({
     const re = new RegExp(ASSIGNMENT_PATTERN.source, 'gi');
     let match;
     while ((match = re.exec(text)) !== null) {
+      const key = match[1];
       const value = match[2];
-      if (!value) continue;
+      const afterKey = match[0].slice(key.length);
+      if (!value || !isSecretKeyName(key) || afterKey.startsWith('::') || isReplacementMarker(value)) continue;
       if (shannonEntropy(value) < 3.2) continue;
+      const valueOffset = match[0].lastIndexOf(value);
+      const quoted = valueOffset > 0 && (match[0][valueOffset - 1] === '"' || match[0][valueOffset - 1] === "'");
+      if (!quoted && isRuntimeReference(value)) continue;
       hits.push({ value, index: match.index + match[0].indexOf(value) });
     }
     return hits;
@@ -687,12 +731,69 @@ function isChecksum(text, index) {
   return CHECKSUM_RE.test(text.slice(start, start + 100));
 }
 
+function bytesStart(bytes, expected, offset = 0) {
+  if (bytes.length < offset + expected.length) return false;
+  return expected.every((byte, index) => bytes[offset + index] === byte);
+}
+
+function asciiAt(bytes, offset, text) {
+  if (bytes.length < offset + text.length) return false;
+  for (let index = 0; index < text.length; index++) {
+    if (bytes[offset + index] !== text.charCodeAt(index)) return false;
+  }
+  return true;
+}
+
+function hasBinaryMagic(value) {
+  const bytes = Buffer.from(value.slice(0, 64), 'base64');
+  if (bytesStart(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) && asciiAt(bytes, 12, 'IHDR')) return true;
+  if (bytesStart(bytes, [0xff, 0xd8, 0xff])) return true;
+  if (asciiAt(bytes, 0, 'GIF87a') || asciiAt(bytes, 0, 'GIF89a')) return true;
+  if (asciiAt(bytes, 0, 'RIFF') && asciiAt(bytes, 8, 'WEBP')) return true;
+  if (asciiAt(bytes, 0, 'wOFF') || asciiAt(bytes, 0, 'wOF2')) return true;
+  if (asciiAt(bytes, 0, '%PDF-')) return true;
+  return bytesStart(bytes, [0x50, 0x4b, 0x03, 0x04]);
+}
+
+function isEmbeddedBinaryData(value) {
+  return hasBinaryMagic(value);
+}
+
+const BASE64_RUN_CHARS = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-');
+const EMBEDDED_DATA_START = /(?:base64,|"image\/(?:png|jpe?g|gif|webp)"\s*:\s*")/gi;
+
+function embeddedBinarySpans(text) {
+  const spans = [];
+  const re = new RegExp(EMBEDDED_DATA_START.source, 'gi');
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const start = re.lastIndex;
+    let end = start;
+    while (end < text.length && BASE64_RUN_CHARS.has(text[end])) end++;
+    if (end - start >= 32 && hasBinaryMagic(text.slice(start, start + 64))) spans.push([start, end]);
+    if (end > start) re.lastIndex = end;
+  }
+  return spans;
+}
+
+const NPM_PACKAGE_PATH_RE = /^(?:node_modules\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
+
+function isNpmPackageKey(text, index, value) {
+  if (!NPM_PACKAGE_PATH_RE.test(value) || !/[/_\-\d]/.test(value)) return false;
+  if (text.slice(index + value.length, index + value.length + 2) !== '":') return false;
+  if (text[index - 1] === '"') return true;
+  if (text[index - 1] !== '@') return false;
+  return text[index - 2] === '"' || text.slice(index - 'node_modules/@'.length, index) === 'node_modules/@';
+}
+
 registerDetector({
   id: 'high-entropy-generic', provider: 'Generic', name: 'High-entropy unlabelled token', severity: medium,
   pattern: WORD_RE,
   check(text) {
     const hits = [];
     const re = new RegExp(WORD_RE.source, 'g');
+    const binarySpans = embeddedBinarySpans(text);
+    let binarySpanIndex = 0;
     let match;
     while ((match = re.exec(text)) !== null) {
       const value = match[0];
@@ -700,7 +801,11 @@ registerDetector({
       const before = text.slice(Math.max(0, match.index - 24), match.index);
       const after = text.slice(match.index + value.length, match.index + value.length + 2);
       const assigned = /(?:["'=:]|^)\s*$/.test(before) || /^["']/.test(after);
-      if (!assigned || isChecksum(text, match.index)) continue;
+      while (binarySpanIndex < binarySpans.length && match.index >= binarySpans[binarySpanIndex][1]) binarySpanIndex++;
+      const inBinarySpan = binarySpanIndex < binarySpans.length &&
+        match.index >= binarySpans[binarySpanIndex][0] && match.index < binarySpans[binarySpanIndex][1];
+      if (!assigned || isChecksum(text, match.index) || isEmbeddedBinaryData(value) || inBinarySpan ||
+        isNpmPackageKey(text, match.index, value)) continue;
       hits.push({ value, index: match.index });
     }
     return hits;

@@ -118,6 +118,15 @@ describe('provider detectors', () => {
   test('database URI without password is ignored', () => {
     assert.equal(detect('db-uri-password', 'postgres://db.example.internal:5432/app').length, 0);
   });
+  test('database URIs on reserved documentation hosts are ignored', () => {
+    const password = R(16);
+    const lines = [
+      `postgres://user:${password}@example.com/app`,
+      `postgres://user:${password}@db.example.org/app`,
+      `postgres://user:${password}@service.example.net/app`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('db-uri-password', line), [], line);
+  });
   test('datadog key is detected', () => {
     const findings = detect('datadog-api-key', 'ddapikey: ' + '0123456789abcdef'.repeat(2));
     assert.equal(findings.length, 1);
@@ -178,6 +187,39 @@ describe('provider detectors', () => {
     const findings = detect('high-entropy-generic', 'secret="' + R(36) + '"');
     assert.equal(findings.length, 1);
   });
+  test('generic assignment ignores values that are references or expressions', () => {
+    const lines = [
+      `const token = ${R(18)}();`,
+      `const token = process.env.${R(16)};`,
+      `const token = config.${R(16)};`,
+      `const password = request[${R(10)}];`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('generic-secret-assignment', line), [], line);
+  });
+  test('generic assignment keeps a quoted dotted literal', () => {
+    const value = `${R(12)}.${R(12)}.${R(12)}`;
+    assert.equal(detect('generic-secret-assignment', `api_key = "${value}"`).length, 1);
+  });
+  test('generic assignment ignores names that only contain a secret word', () => {
+    const value = R(36);
+    for (const key of ['author', 'authority', 'tokenize', 'tokens', 'cancelToken', 'cancellationToken', 'wsTokenReplacement']) {
+      assert.deepEqual(detect('generic-secret-assignment', `${key} = "${value}"`), [], key);
+    }
+  });
+  test('generic assignment ignores prose continuations, scope paths and replacement markers', () => {
+    const rustVariant = `Token::${'Variant' + R(18)} => 1,`;
+    const prose = '- Encrypt a file with a prompt for the password:\n\n`ansible-vault create {{path/to/file}}`';
+    const replacement = '<replace token="$next-version$" value="1.0" />';
+    for (const line of [rustVariant, prose, replacement]) {
+      assert.deepEqual(detect('generic-secret-assignment', line), [], line);
+    }
+  });
+  test('generic assignment keeps real secret key names', () => {
+    const value = R(36);
+    for (const key of ['token', 'accessToken', 'clientSecret', 'secretKey', 'auth', 'authorization', 'password', 'apiKey']) {
+      assert.equal(detect('generic-secret-assignment', `${key} = "${value}"`).length, 1, key);
+    }
+  });
   test('checksums of lock files and pages are not tokens', () => {
     const lines = [
       `"integrity": "sha512-${R(86)}==",`,
@@ -193,6 +235,31 @@ describe('provider detectors', () => {
   test('something else behind the name of a hash is still reported', () => {
     const lines = [`"sha512-${R(40)}"`, `"sha512-${R(90)}"`, `"sha256-${R(43)}"`, `"h1:${R(40)}"`, `"${R(43)}="`];
     for (const line of lines) assert.equal(detect('high-entropy-generic', line).length, 1, line);
+  });
+  test('embedded base64 binary data is not a token', () => {
+    const pngHead = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]),
+      Buffer.from('IHDR'),
+      Buffer.alloc(64, 1),
+    ]).toString('base64');
+    const fontHead = Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(64, 1)]).toString('base64');
+    const lines = [
+      `"image/png": "${pngHead}${R(360)}"`,
+      `src: url("data:font/woff2;base64,${fontHead}${R(360)}") format("woff2")`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('high-entropy-generic', line), [], line);
+  });
+  test('npm package paths used as object keys are not tokens', () => {
+    const lower = (n) => Array.from({ length: n }, (_, i) => 'abcdefghijklmnopqrstuvwxyz0123456789'[(i * 11 + 5) % 36]).join('');
+    const scope = lower(18);
+    const name = lower(36);
+    const lines = [
+      `"node_modules/@${scope}/${name}": {`,
+      `"@${scope}/${name}": "1.0.0",`,
+      `"node_modules/${name}": {`,
+      `"${name}": "^1.0.0",`,
+    ];
+    for (const line of lines) assert.deepEqual(detect('high-entropy-generic', line), [], line);
   });
   test('detection is case sensitive for provider prefixes', () => {
     assert.equal(detect('github-pat', 'GHP_' + A(36)).length, 0);
