@@ -36,7 +36,8 @@ export interface DetectorDescriptor {
   name?: string;
   severity?: Finding['severity'];
   pattern?: RegExp;
-  check: (text: string) => Array<{ value: string; index?: number }>;
+  /** `path` is the name of the file, when the text comes from one. */
+  check: (text: string, context?: { path?: string }) => Array<{ value: string; index?: number }>;
 }
 
 export interface ScanOptions {

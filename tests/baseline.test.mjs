@@ -43,6 +43,15 @@ describe('baseline', () => {
     assert.equal(applyBaseline([named], new Set([baselineKey({ ...named, detector: 'high-entropy-generic' })])).length, 1);
     assert.doesNotMatch(JSON.stringify(named), /generic/);
   });
+  test('a value behind a quoted key had the name of the other generic detector', () => {
+    const value = 'xK9dE5fG7hJ9kL1m' + 'N3pQ5rS7tU9vW1xY3zA5';
+    const entry = (detector) => new Set([baselineKey({ file: '', detector, fingerprint: found[0].fingerprint })]);
+    let found = scanText(`"clientSecret": "${value}"`);
+    assert.deepEqual(found.map((f) => f.detector), ['generic-secret-assignment']);
+    assert.deepEqual(applyBaseline(found, entry('high-entropy-generic')), []);
+    found = scanText(`clientSecret = "${value}"`);
+    assert.equal(applyBaseline(found, entry('high-entropy-generic')).length, 1);
+  });
   test('an entry under a generic name does not cover a provider that already won its name', () => {
     const [named] = scanText(`DO_TOKEN=${'dop' + '_v1_' + '0123456789abcdef'.repeat(4)}`);
     assert.equal(named.detector, 'digitalocean-pat');

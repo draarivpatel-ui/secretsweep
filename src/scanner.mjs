@@ -3,7 +3,7 @@
 
 import { readdirSync, lstatSync, realpathSync, statSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
 import { join, resolve, extname, relative, isAbsolute, sep, basename } from 'node:path';
-import { scanText } from './finder.mjs';
+import { scanText, scanTextForPath } from './finder.mjs';
 import { loadIgnoreFiles, isIgnored, isAlwaysIgnored } from './ignore.mjs';
 
 export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -257,7 +257,7 @@ export function scanPath(target, options = {}) {
         scannedBytes: file.scannedBytes,
       });
     }
-    const findings = scanText(file.text, options);
+    const findings = scanTextForPath(file.text, options, relPath);
     for (const finding of findings) results.push({ ...finding, file: relPath });
   }
 
@@ -346,7 +346,7 @@ export function scanDiff(diff, options = {}) {
   function flushBlock() {
     if (blockLines.length === 0) return;
     const text = blockLines.join('\n');
-    for (const finding of scanText(text, options)) {
+    for (const finding of scanTextForPath(text, options, currentFile)) {
       const localLine = Math.max(1, Math.min(finding.line, blockMap.length));
       findings.push({ ...finding, file: currentFile, line: blockMap[localLine - 1] || newLine });
     }

@@ -168,10 +168,18 @@ createPatternDetector({
   pattern: /\bsqu_[A-Za-z0-9]{40}\b/g,
 });
 
+function isDocumentationHost(host) {
+  const normalized = String(host).toLowerCase().replace(/\.$/, '');
+  return normalized === 'example' || normalized.endsWith('.example') ||
+    normalized === 'example.com' || normalized.endsWith('.example.com') ||
+    normalized === 'example.org' || normalized.endsWith('.example.org') ||
+    normalized === 'example.net' || normalized.endsWith('.example.net');
+}
+
 createPatternDetector({
   id: 'db-uri-password', provider: 'Database', name: 'Database URI with password', severity: high,
-  pattern: /\b([a-z][a-z0-9+.-]{0,31}):\/\/([^:\s/@]{1,128}):([^@\s/]{3,512})@/gi,
-  value: (m) => m[3],
+  pattern: /\b([a-z][a-z0-9+.-]{0,31}):\/\/([^:\s/@]{1,128}):([^@\s/]{3,512})@([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)/gi,
+  value: (m) => (isDocumentationHost(m[4]) ? null : m[3]),
 });
 
 // Running this pattern over the whole text rescans the rest of a long run from
@@ -265,20 +273,87 @@ registerDetector({
   },
 });
 
-const ASSIGNMENT_PATTERN = /([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})\s*[:=]\s*["']?([^\s"',;]{8,200})["']?/gi;
+const ASSIGNMENT_PATTERN = /["']?([A-Za-z0-9_.-]{0,40}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|auth)[A-Za-z0-9_.-]{0,40})["']?[ \t]*[:=](\s*)(["']?)([^\s"',;]{8,200})["']?/gi;
+
+function keyWords(key) {
+  return String(key)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+}
+
+// Every other name with a secret word in it counts, however it is written.
+const STRONG_KEY_RE = /password|passwd|apikey|accesskey|privatekey|secretkey/;
+const ORDINARY_END_RE = /(?:(?:un)?author(?:ity|ities|itative|ship|s|i[sz]e[drs]?|i[sz]ing)?|authenticat(?:e[ds]?|ors?|ing)|tokeni[sz](?:e[drs]?|ing|ation)|tokenomics|secret(?:ary|aries|ions?|ive))$/;
+
+function isSecretKeyName(key) {
+  const words = keyWords(key);
+  const joined = words.join('');
+  if (STRONG_KEY_RE.test(joined) || /keys?\d*$/.test(joined)) return true;
+  const rest = words.map((word) => word.replace(ORDINARY_END_RE, '')).join(' ');
+  if (/secret|auth/.test(rest)) return true;
+  return rest.includes('token') && !words.some((word) => word.startsWith('cancel'));
+}
+
+const DOTTED_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
+const CODE_START_RE = /^([A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::)[A-Za-z_$][A-Za-z0-9_$]*)*)[(\[]/;
+const PARENTHESIZED_CODE_START_RE = /^\(([A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::)[A-Za-z_$][A-Za-z0-9_$]*)*)/;
+
+function looksLikeWordList(value) {
+  return value.split('.').every((part) => part.length < 8 || !/[A-Za-z]/.test(part) || !/\d/.test(part));
+}
+
+function looksLikeCodeIdentifier(name) {
+  return (name.match(/[A-Za-z]/g) || []).length >= 3;
+}
+
+function isRuntimeReference(value) {
+  const codeStart = CODE_START_RE.exec(value);
+  if (codeStart) return looksLikeCodeIdentifier(codeStart[1]);
+  const parenthesized = PARENTHESIZED_CODE_START_RE.exec(value);
+  if (parenthesized && (parenthesized[1].includes('.') || parenthesized[1].includes('::'))) {
+    return looksLikeCodeIdentifier(parenthesized[1]);
+  }
+  if (DOTTED_NAME_RE.test(value) && looksLikeWordList(value)) return true;
+  const withoutClosing = value.replace(/[)\]]+$/, '');
+  return withoutClosing !== value && DOTTED_NAME_RE.test(withoutClosing) && looksLikeWordList(withoutClosing);
+}
+
+// Only in program code can an unquoted value be a variable or a call. Anywhere
+// else, or when the file is not known, it is a value.
+const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less|pyi?|ipynb|go|rs|java|kts?|scala|groovy|cs|vb|swift|mm?|cc?|cpp|cxx|hh?|hpp|rb|php|p[lm]|lua|r|jl|dart|exs?|erl|hs|ml|clj|zig|nim)$/i;
+
+function isReplacementMarker(value) {
+  return /^\$[A-Za-z]+(?:[._-][A-Za-z]+)+\$$/.test(value) || /^\$\{[A-Za-z][A-Za-z0-9._-]*\}$/.test(value);
+}
 
 registerDetector({
   id: 'generic-secret-assignment', provider: 'Generic', name: 'High-entropy secret assignment', severity: medium,
   pattern: ASSIGNMENT_PATTERN,
-  check(text) {
+  check(text, context = {}) {
     const hits = [];
     const re = new RegExp(ASSIGNMENT_PATTERN.source, 'gi');
+    const inCode = CODE_FILE_RE.test(context.path || '');
     let match;
     while ((match = re.exec(text)) !== null) {
-      const value = match[2];
-      if (!value) continue;
+      const key = match[1];
+      const gap = match[2];
+      const quote = match[3];
+      const value = match[4];
+      const afterKey = match[0].slice(match[0].indexOf(key) + key.length);
+      if (!value || !isSecretKeyName(key) || afterKey.startsWith('::') || isReplacementMarker(value)) continue;
+      // Without quotes a value on the next line has to stand there alone, or before a comment: after a sentence comes more text.
+      if (!quote && gap.includes('\n') && (inCode || !/^[ \t]*\r?\n[ \t]*$/.test(gap) ||
+        !/^[ \t]*(?:\r?\n|$|[ \t]#)/.test(text.slice(re.lastIndex, re.lastIndex + 100)))) continue;
       if (shannonEntropy(value) < 3.2) continue;
-      hits.push({ value, index: match.index + match[0].indexOf(value) });
+      const quoted = quote === '"' || quote === "'";
+      if (!quoted && inCode && isRuntimeReference(value)) continue;
+      const hit = { value, index: match.index + match[0].lastIndexOf(value) };
+      // Up to 1.1.0 only the other generic detector saw a value behind a quoted key.
+      if (/^["']/.test(afterKey)) hit.oldName = 'high-entropy-generic';
+      hits.push(hit);
     }
     return hits;
   },
@@ -295,12 +370,72 @@ function isChecksum(text, index) {
   return CHECKSUM_RE.test(text.slice(start, start + 100));
 }
 
+function bytesStart(bytes, expected, offset = 0) {
+  if (bytes.length < offset + expected.length) return false;
+  return expected.every((byte, index) => bytes[offset + index] === byte);
+}
+
+function asciiAt(bytes, offset, text) {
+  if (bytes.length < offset + text.length) return false;
+  for (let index = 0; index < text.length; index++) {
+    if (bytes[offset + index] !== text.charCodeAt(index)) return false;
+  }
+  return true;
+}
+
+function hasBinaryMagic(value) {
+  const bytes = Buffer.from(value.slice(0, 64), 'base64');
+  if (bytesStart(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) && asciiAt(bytes, 12, 'IHDR')) return true;
+  if (bytesStart(bytes, [0xff, 0xd8, 0xff])) return true;
+  if (asciiAt(bytes, 0, 'GIF87a') || asciiAt(bytes, 0, 'GIF89a')) return true;
+  if (asciiAt(bytes, 0, 'RIFF') && asciiAt(bytes, 8, 'WEBP')) return true;
+  if (asciiAt(bytes, 0, 'wOFF') || asciiAt(bytes, 0, 'wOF2')) return true;
+  if (asciiAt(bytes, 0, '%PDF-')) return true;
+  return bytesStart(bytes, [0x50, 0x4b, 0x03, 0x04]);
+}
+
+function isEmbeddedBinaryData(value) {
+  return hasBinaryMagic(value);
+}
+
+const BASE64_RUN_CHARS = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-');
+const EMBEDDED_DATA_START = /(?:base64,|"image\/(?:png|jpe?g|gif|webp)"\s*:\s*")/gi;
+
+function embeddedBinarySpans(text) {
+  const spans = [];
+  const re = new RegExp(EMBEDDED_DATA_START.source, 'gi');
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const start = re.lastIndex;
+    let end = start;
+    while (end < text.length && BASE64_RUN_CHARS.has(text[end])) end++;
+    if (end - start >= 32 && hasBinaryMagic(text.slice(start, start + 64))) spans.push([start, end]);
+    if (end > start) re.lastIndex = end;
+  }
+  return spans;
+}
+
+const NPM_PACKAGE_PATH_RE = /^(?:node_modules\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
+
+// Elsewhere a list can have tokens as its keys.
+const DEPENDENCY_FILE_RE = /(?:^|[\\/])(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/i;
+
+function isNpmPackageKey(text, index, value, path) {
+  if (!NPM_PACKAGE_PATH_RE.test(value)) return false;
+  if (!/^(?:@[^"'\s]{0,80})?["']?:/.test(text.slice(index + value.length, index + value.length + 84))) return false;
+  const before = text.slice(Math.max(0, index - 15), index);
+  return DEPENDENCY_FILE_RE.test(path || '') || before.endsWith('"node_modules/@') ||
+    (before.endsWith('"') && value.startsWith('node_modules/'));
+}
+
 registerDetector({
   id: 'high-entropy-generic', provider: 'Generic', name: 'High-entropy unlabelled token', severity: medium,
   pattern: WORD_RE,
-  check(text) {
+  check(text, context = {}) {
     const hits = [];
     const re = new RegExp(WORD_RE.source, 'g');
+    const binarySpans = embeddedBinarySpans(text);
+    let binarySpanIndex = 0;
     let match;
     while ((match = re.exec(text)) !== null) {
       const value = match[0];
@@ -308,7 +443,11 @@ registerDetector({
       const before = text.slice(Math.max(0, match.index - 24), match.index);
       const after = text.slice(match.index + value.length, match.index + value.length + 2);
       const assigned = /(?:["'=:]|^)\s*$/.test(before) || /^["']/.test(after);
-      if (!assigned || isChecksum(text, match.index)) continue;
+      while (binarySpanIndex < binarySpans.length && match.index >= binarySpans[binarySpanIndex][1]) binarySpanIndex++;
+      const inBinarySpan = binarySpanIndex < binarySpans.length &&
+        match.index >= binarySpans[binarySpanIndex][0] && match.index < binarySpans[binarySpanIndex][1];
+      if (!assigned || isChecksum(text, match.index) || isEmbeddedBinaryData(value) || inBinarySpan ||
+        isNpmPackageKey(text, match.index, value, context.path)) continue;
       hits.push({ value, index: match.index });
     }
     return hits;
