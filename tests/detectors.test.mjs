@@ -77,6 +77,7 @@ describe('provider detectors', () => {
     ['google-refresh-token', '1//0' + A(40)],
     ['openai-api-key', 'sk-proj-' + A(30)],
     ['anthropic-api-key', 'sk-ant-' + A(30)],
+    ['digitalocean-pat', 'dop_v1_' + HEX(32) + D(32)],
     ['huggingface-token', 'hf_' + A(32)],
     ['npm-token', 'npm_' + A(36)],
     ['pypi-token', 'pypi-' + A(40)],
@@ -144,6 +145,11 @@ describe('provider detectors', () => {
     assert.equal(crlf.line, 2);
     assert.equal(crlf.column, 3);
     assert.ok(!JSON.stringify(crlf).includes(A(64)));
+  });
+  test('DigitalOcean rejects other versions, uppercase and wrong lengths', () => {
+    for (const value of ['dop_v2_' + HEX(64), 'dop_v1_' + A(64), 'dop_v1_' + HEX(63), 'dop_v1_' + HEX(65)]) {
+      assert.equal(detect('digitalocean-pat', value).length, 0);
+    }
   });
   test('PEM public key is not detected', () => {
     const pem = '-----BEGIN PUBLIC KEY-----\n' + A(64) + '\n-----END PUBLIC KEY-----';

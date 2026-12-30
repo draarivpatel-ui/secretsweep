@@ -92,6 +92,11 @@ createPatternDetector({
 });
 
 createPatternDetector({
+  id: 'digitalocean-pat', provider: 'DigitalOcean', name: 'DigitalOcean personal access token', severity: high,
+  pattern: /\bdop_v1_[0-9a-f]{64}\b/g,
+});
+
+createPatternDetector({
   id: 'huggingface-token', provider: 'Hugging Face', name: 'Hugging Face access token', severity: high,
   pattern: /\bhf_[A-Za-z0-9]{30,}\b/g,
 });
