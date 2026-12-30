@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { scanText } from '../src/finder.mjs';
+import { registerDetector } from '../src/detectors/index.mjs';
 
 const GITHUB = () => 'ghp_' + 'A'.repeat(36);
 const AWS = () => 'AKIA' + '0'.repeat(16);
@@ -92,6 +93,16 @@ describe('scanText', () => {
     // Without the named detector the generic finding stays.
     assert.equal(scanText(`TOKEN=${token}`, { detectors: ['high-entropy-generic'] }).length, 1);
     assert.notEqual(scanText(`TOKEN=${token} # secretsweep:ignore gitlab-pat`).length, 0);
+  });
+  test('a general finding stays beside a named one that is weaker or holds another value', () => {
+    const secret = 'aB3dE5gH7jK9mN1pQ2sT4uV6wX8yZ0cF';
+    const text = `TOKEN=${secret} more`;
+    const find = (id) => scanText(text, { detectors: ['generic-secret-assignment', id] }).map((f) => f.detector).sort();
+    const at = text.indexOf(secret);
+    registerDetector({ id: 'weak-named', severity: 'low', check: (t) => (t === text ? [{ value: t.slice(at), index: at }] : []) });
+    registerDetector({ id: 'other-value', severity: 'high', check: (t) => (t === text ? [{ value: 'x'.repeat(60), index: at }] : []) });
+    assert.deepEqual(find('weak-named'), ['generic-secret-assignment', 'weak-named']);
+    assert.deepEqual(find('other-value'), ['generic-secret-assignment', 'other-value']);
   });
   test('findings have all required fields', () => {
     const finding = scanText(GITHUB())[0];

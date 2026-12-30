@@ -66,8 +66,8 @@ function scanTextImpl(text, options = {}, filePath = null) {
   const severityRank = { low: 0, medium: 1, high: 2, critical: 3 };
   const allowPlaceholder = options.allowPlaceholder === true;
   const findings = [];
-  const spans = new Map();
-  const namedEnds = new Map();
+  const hitOf = new Map();
+  const named = new Map();
   const starts = lineStarts(text);
   const suppressions = inlineSuppressions(text, starts);
 
@@ -92,8 +92,10 @@ function scanTextImpl(text, options = {}, filePath = null) {
       if (suppression === true || (suppression instanceof Set && suppression.has(detector.id))) continue;
       const line = lineIndex + 1;
       const column = index - starts[lineIndex] + 1;
-      const end = index + value.length;
-      if (!GENERIC_DETECTORS.has(detector.id)) namedEnds.set(index, Math.max(end, namedEnds.get(index) || 0));
+      if (!GENERIC_DETECTORS.has(detector.id)) {
+        if (!named.has(index)) named.set(index, []);
+        named.get(index).push({ value, severity: detector.severity });
+      }
       const finding = {
         detector: detector.id,
         provider: detector.provider,
@@ -105,7 +107,7 @@ function scanTextImpl(text, options = {}, filePath = null) {
         fingerprint: fingerprint(detector.id === 'pem-private-key' ? value.replace(/\r\n/g, '\n') : value),
         ...(hit.oldName && { [OLD_NAME]: hit.oldName }),
       };
-      spans.set(finding, [index, end]);
+      hitOf.set(finding, { index, value });
       findings.push(finding);
     }
   }
@@ -120,8 +122,10 @@ function scanTextImpl(text, options = {}, filePath = null) {
   for (const finding of findings) {
     // A generic detector can stop at a dot and see only the first part of a
     // token that a named detector found whole.
-    const [start, end] = spans.get(finding);
-    if (GENERIC_DETECTORS.has(finding.detector) && end < namedEnds.get(start)) continue;
+    const { index, value } = hitOf.get(finding);
+    if (GENERIC_DETECTORS.has(finding.detector) && (named.get(index) || []).some((whole) =>
+      whole.value.length > value.length && whole.value.startsWith(value) &&
+      severityRank[whole.severity] >= severityRank[finding.severity])) continue;
     const key = `${finding.line}:${finding.column}:${finding.fingerprint}`;
     const first = kept.get(key);
     if (!first) kept.set(key, finding);

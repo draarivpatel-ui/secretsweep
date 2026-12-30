@@ -34,6 +34,7 @@ createPatternDetector({
 // Classic: 20 characters. Routable: a payload of 27 to 300, a dot, often a
 // two character version and a dot, then length and checksum in 9 characters.
 // https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/cells/routable_tokens/
+// Other scanners, such as gitleaks, also know the form without a version.
 // The routable forms come first, so the whole token is hidden.
 createPatternDetector({
   id: 'gitlab-pat', provider: 'GitLab', name: 'GitLab personal access token', severity: high,
