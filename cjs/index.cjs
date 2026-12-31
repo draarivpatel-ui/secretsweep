@@ -434,6 +434,16 @@ createPatternDetector({
 });
 
 createPatternDetector({
+  id: 'gitlab-deploy-token', provider: 'GitLab', name: 'GitLab deploy token', severity: high,
+  pattern: /\b(?:[A-Za-z0-9]{1,20}-)?gldt-(?:[A-Za-z0-9_-]{27,300}\.[0-9a-z]{2}\.[0-9a-z]{9}|[A-Za-z0-9_-]{20})(?![A-Za-z0-9_-])/g,
+});
+
+createPatternDetector({
+  id: 'gitlab-runner-auth-token', provider: 'GitLab', name: 'GitLab runner authentication token', severity: high,
+  pattern: /\b(?:[A-Za-z0-9]{1,20}-)?glrtr?-(?:[A-Za-z0-9_-]{27,300}\.[0-9a-z]{2}\.[0-9a-z]{9}|(?:t[1-3]_)?[A-Za-z0-9_-]{20})(?![A-Za-z0-9_-])/g,
+});
+
+createPatternDetector({
   id: 'github-oauth-token', provider: 'GitHub', name: 'GitHub OAuth token', severity: high,
   pattern: /\bgho_[A-Za-z0-9]{36}\b/g,
 });

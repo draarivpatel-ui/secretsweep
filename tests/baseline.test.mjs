@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readBaseline, writeBaseline, applyBaseline, baselineKey } from '../src/baseline.mjs';
 import { scanText } from '../src/finder.mjs';
+import { fingerprint } from '../src/util.mjs';
 
 const dirs = [];
 function tempDir() {
@@ -56,6 +57,23 @@ describe('baseline', () => {
     const [named] = scanText(`DO_TOKEN=${'dop' + '_v1_' + '0123456789abcdef'.repeat(4)}`);
     assert.equal(named.detector, 'digitalocean-pat');
     assert.equal(applyBaseline([named], new Set([baselineKey({ ...named, detector: 'generic-secret-assignment' })])).length, 1);
+  });
+  test('a baseline entry covers only the GitLab value it covered before', () => {
+    const payload = Array.from({ length: 30 }, (_, index) =>
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[(index * 17 + 3) % 62]).join('');
+    const firstPart = 'gl' + 'dt-' + payload;
+    const token = firstPart + '.01.' + '0r' + '1ajj2i3';
+    const [named] = scanText(`GITLAB_TOKEN=${token}`);
+    assert.equal(named.detector, 'gitlab-deploy-token');
+    const whole = new Set([baselineKey({ ...named, detector: 'generic-secret-assignment' })]);
+    assert.deepEqual(applyBaseline([named], whole), []);
+    const partial = new Set([baselineKey({
+      ...named,
+      detector: 'high-entropy-generic',
+      fingerprint: fingerprint(firstPart),
+    })]);
+    assert.equal(applyBaseline([named], partial).length, 1);
+    assert.equal(JSON.stringify(named).includes(token), false);
   });
   test('writeBaseline returns entry count', () => {
     const path = join(tempDir(), 'baseline.json');

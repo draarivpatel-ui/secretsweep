@@ -184,6 +184,48 @@ describe('provider detectors', () => {
     const findings = detect('gitlab-pat', 'glpat-' + A(20) + '.txt');
     assert.equal(findings.length, 1);
   });
+  test('GitLab deploy and runner routable tokens are found once whole', () => {
+    const suffix = '.01.' + '0r' + '1ajj2i3';
+    const cases = [
+      ['gitlab-deploy-token', 'gl' + 'dt-' + R(30) + suffix],
+      ['gitlab-deploy-token', 'acme-' + 'gl' + 'dt-' + R(30) + suffix],
+      ['gitlab-runner-auth-token', 'gl' + 'rt-' + R(30) + suffix],
+      ['gitlab-runner-auth-token', 'gl' + 'rtr-' + R(30) + suffix],
+    ];
+    for (const [id, token] of cases) {
+      const findings = scanText(`GITLAB_TOKEN=${token}`);
+      assert.equal(findings.length, 1, id);
+      assert.equal(findings[0].detector, id);
+      assert.equal(findings[0].redacted.endsWith('j2i3'), true);
+    }
+  });
+  test('GitLab deploy and runner classic forms are found as GitLab tokens', () => {
+    const cases = [
+      ['gitlab-deploy-token', 'gl' + 'dt-' + R(20)],
+      ['gitlab-deploy-token', 'acme-' + 'gl' + 'dt-' + R(20)],
+      ['gitlab-runner-auth-token', 'gl' + 'rt-' + R(20)],
+      ['gitlab-runner-auth-token', 'gl' + 'rt-' + 't1_' + R(20)],
+      ['gitlab-runner-auth-token', 'gl' + 'rtr-' + R(20)],
+    ];
+    for (const [id, token] of cases) {
+      const findings = scanText(`GITLAB_TOKEN=${token}`);
+      assert.equal(findings.length, 1, id);
+      assert.equal(findings[0].detector, id);
+    }
+  });
+  test('GitLab deploy and runner routable forms reject malformed suffixes', () => {
+    const payload = R(30);
+    const suffix = '.01.' + '0r' + '1ajj2i3';
+    for (const [id, prefix] of [
+      ['gitlab-deploy-token', 'gl' + 'dt-'],
+      ['gitlab-runner-auth-token', 'gl' + 'rt-'],
+    ]) {
+      assert.equal(detect(id, prefix + payload + '.01.' + '0r' + '1ajj2').length, 0);
+      assert.equal(detect(id, prefix + payload + '.01.' + '0R' + '1AJJ2I3').length, 0);
+      assert.equal(detect(id, prefix + R(26) + suffix).length, 0);
+      assert.equal(detect(id, prefix + payload + '.' + '0r1ajj2i3').length, 0);
+    }
+  });
   test('PEM private key is detected', () => {
     const pem = '-----BEGIN RSA PRIVATE KEY-----\n' + A(64) + '\n-----END RSA PRIVATE KEY-----';
     const findings = detect('pem-private-key', pem);
