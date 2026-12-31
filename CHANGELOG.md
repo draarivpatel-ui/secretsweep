@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- GitLab deploy tokens and runner authentication tokens are reported as GitLab findings. The classic forms, the runner partition form and the routable forms with a payload, version and checksum are matched as one whole value, including an optional instance prefix, so a generic detector no longer reports only the part before the first dot. A baseline entry for only part of one of these values does not hide the whole named finding.
+
 ## 1.2.0 (2026-12-30)
 
 ### Added
