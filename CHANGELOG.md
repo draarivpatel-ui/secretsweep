@@ -1,17 +1,12 @@
 # Changelog
 
-## Unreleased
-
-### Added
-
-- GitLab deploy tokens and runner authentication tokens are reported as GitLab findings. The classic forms, the runner partition form and the routable forms with a payload, version and checksum are matched as one whole value, including an optional instance prefix, so a generic detector no longer reports only the part before the first dot. A baseline entry for only part of one of these values does not hide the whole named finding.
-
 ## 1.2.0 (2026-12-30)
 
 ### Added
 
 - Detectors for classic GitLab personal access tokens and DigitalOcean personal access tokens. Thank you, @Michelle632.
 - GitLab's longer personal access tokens (a payload, dots and a checksum) are found whole and reported once. A general detector often reported only the part before the first dot, so a baseline can report such a token once more.
+- GitLab deploy tokens and runner tokens have their own detectors, for the short and the long form, with or without the prefix an instance can set. A token is reported once, whole. A baseline that knew only a piece of it reports it once more.
 - `--show-skipped` lists the skipped files and the reasons after the text summary, and `--min-severity` is a second name for `--severity`. Thank you, @Michelle632.
 
 ### Changed
