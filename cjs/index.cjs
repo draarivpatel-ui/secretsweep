@@ -937,14 +937,19 @@ function inlineSuppressions(text, starts) {
     }
     const wordsMatch = INLINE_IGNORE_WORDS.exec(lineText);
     if (!wordsMatch) continue;
-    let ignoreSuffix = (wordsMatch[1] || '').replace(/(?:\*\/|-->)\s*$/, '').trim();
+    const rawWords = wordsMatch[1] || '';
+    const blockCloser = rawWords.indexOf('*/');
+    const htmlCloser = rawWords.indexOf('-->');
+    const firstCloser = blockCloser === -1 ? htmlCloser : (htmlCloser === -1 ? blockCloser : Math.min(blockCloser, htmlCloser));
+    const words = firstCloser === -1 ? rawWords : rawWords.slice(0, firstCloser);
+    let ignoreSuffix = words.trim();
     if (ignoreSuffix.startsWith('=')) ignoreSuffix = ignoreSuffix.slice(1).trim();
     const ignoreNames = ignoreSuffix ? ignoreSuffix.split(/[\s,]+/).filter(Boolean) : [];
     if (ignoreNames.every((name) => knownDetectors.has(name))) {
       const directiveOffset = wordsMatch[0].indexOf('secretsweep:ignore');
       ignoreSpans.set(lineIndex, {
         start: lineStart + wordsMatch.index + directiveOffset,
-        end: lineEnd,
+        end: lineStart + wordsMatch.index + directiveOffset + 'secretsweep:ignore'.length + words.length,
       });
     }
   }

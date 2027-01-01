@@ -93,6 +93,28 @@ describe('scanText', () => {
       }
     }
   });
+  test('ignore words end at a block comment closer', () => {
+    for (const text of [
+      '{/* secretsweep:ignore=gitlab-pat */}',
+      '/* secretsweep:ignore=gitlab-pat */ const x = 1;',
+    ]) {
+      assert.deepEqual(scanText(text), [], text);
+    }
+  });
+  test('ignore words end at an HTML comment closer', () => {
+    assert.deepEqual(scanText('<li><!-- secretsweep:ignore=gitlab-pat --></li>'), []);
+  });
+  test('real secrets after comment closers stay visible', () => {
+    const token = GITHUB();
+    for (const text of [
+      `/* secretsweep:ignore=gitlab-pat */ ${token}`,
+      `<li><!-- secretsweep:ignore=gitlab-pat -->${token}</li>`,
+    ]) {
+      const findings = scanText(text, { detectors: ['github-pat'] });
+      assert.equal(findings.length, 1, text);
+      assert.equal(findings[0].detector, 'github-pat');
+    }
+  });
   test('an invalid detector name in an ignore comment stays a finding', () => {
     const token = GITHUB();
     const findings = scanText(`// secretsweep:ignore=${token}`, { detectors: ['github-pat'] });
