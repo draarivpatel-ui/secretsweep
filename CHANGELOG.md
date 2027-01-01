@@ -21,4 +21,4 @@
 - Type declarations now cover the CommonJS entry point and pattern-only detectors under node16 module resolution.
 - The two generic detectors report far fewer things that are no secret: names such as `author` or `tokenizer`, variables and calls in program code (`token = config.value`), a colon at the end of a sentence, Rust paths (`Token::Name`), markers such as `${NAME}`, pictures and fonts in base64, package names in `package.json` and lock files, and database addresses on `example.com`, `.org` and `.net`.
 - Quoted keys, as in JSON (`"dbpassword": "..."`), are now found by the generic assignment detector.
-- A classic GitLab token with a full stop behind it is reported once. Text after the dot is still reported.
+- A token whose provider is known, with a full stop behind it, is reported once. With more text after the dot both findings stay.

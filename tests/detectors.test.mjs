@@ -112,6 +112,11 @@ describe('provider detectors', () => {
     assert.equal(findings[0].detector, 'gitlab-pat');
   });
 
+  test('a token of another provider followed by one dot is reported once', () => {
+    const findings = scanText(`apiToken = "${'gh' + 'p_' + R(36)}."`);
+    assert.deepEqual(findings.map((finding) => finding.detector), ['github-token']);
+  });
+
   test('content after a dotted GitLab token keeps its general finding', () => {
     const value = 'gl' + 'pat-' + R(20);
     const findings = scanText(`gitlabToken = "${value}.${R(32)}"`);
