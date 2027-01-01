@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { scanText } from '../src/finder.mjs';
-import { registerDetector } from '../src/detectors/index.mjs';
+import { registerDetector, listDetectors } from '../src/detectors/index.mjs';
 
 const GITHUB = () => 'ghp_' + 'A'.repeat(36);
 const AWS = () => 'AKIA' + '0'.repeat(16);
@@ -61,6 +61,69 @@ describe('scanText', () => {
   test('rule-scoped ignore accepts comma separated detector ids', () => {
     const text = `${GITHUB()} # secretsweep:ignore aws-access-key-id,github-pat`;
     assert.equal(scanText(text, { detectors: ['github-pat'] }).length, 0);
+  });
+  test('every detector id in an equals ignore comment gives no finding', () => {
+    for (const id of listDetectors().map((detector) => detector.id)) {
+      assert.deepEqual(scanText(`# secretsweep:ignore=${id}`), [], id);
+    }
+  });
+  test('valid ignore comment words give no finding in common comment styles', () => {
+    const ids = listDetectors().map((detector) => detector.id);
+    const first = ids[0];
+    const second = ids[1];
+    const wraps = [
+      (text) => `# ${text}`,
+      (text) => `// ${text}`,
+      (text) => `-- ${text}`,
+      (text) => `/* ${text} */`,
+      (text) => `<!-- ${text} -->`,
+      (text) => `; ${text}`,
+      (text) => `% ${text}`,
+    ];
+    const directives = [
+      'secretsweep:ignore',
+      `secretsweep:ignore ${first}`,
+      `secretsweep:ignore ${first},${second}`,
+      `secretsweep:ignore=${first}`,
+      `secretsweep:ignore=${first},${second}`,
+    ];
+    for (const wrap of wraps) {
+      for (const directive of directives) {
+        assert.deepEqual(scanText(wrap(directive)), [], wrap(directive));
+      }
+    }
+  });
+  test('an invalid detector name in an ignore comment stays a finding', () => {
+    const token = GITHUB();
+    const findings = scanText(`// secretsweep:ignore=${token}`, { detectors: ['github-pat'] });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].detector, 'github-pat');
+  });
+  test('ignore comment cleanup does not widen suppression', () => {
+    const token = GITHUB();
+    const unsupported = [
+      (text) => `-- ${text}`,
+      (text) => `<!-- ${text} -->`,
+      (text) => `; ${text}`,
+      (text) => `% ${text}`,
+    ];
+    for (const wrap of unsupported) {
+      const findings = scanText(`${token} ${wrap('secretsweep:ignore=github-pat')}`, { detectors: ['github-pat'] });
+      assert.equal(findings.length, 1);
+      assert.equal(findings[0].detector, 'github-pat');
+    }
+  });
+  test('real secrets before and after valid ignore words stay visible', () => {
+    const token = GITHUB();
+    for (const text of [
+      `${token} // secretsweep:ignore=aws-access-key-id`,
+      `// secretsweep:ignore=aws-access-key-id ${token}`,
+      `/* secretsweep:ignore=aws-access-key-id */ ${token}`,
+    ]) {
+      const findings = scanText(text, { detectors: ['github-pat'] });
+      assert.equal(findings.length, 1, text);
+      assert.equal(findings[0].detector, 'github-pat');
+    }
   });
   test('placeholder values are ignored by default', () => {
     assert.equal(scanText('api_key = "YOUR_API_KEY"').length, 0);

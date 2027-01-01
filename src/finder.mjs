@@ -5,6 +5,7 @@ import { detectors } from './detectors/index.mjs';
 import { fingerprint, maskValue, isPlaceholder } from './util.mjs';
 
 const INLINE_IGNORE = /(?:#|\/\/|\/\*)\s*secretsweep:ignore\b(.*)$/;
+const INLINE_IGNORE_WORDS = /(?:#|\/\/|\/\*|<!--|--|;|%)\s*secretsweep:ignore\b(.*)$/;
 
 // Build the newline index once per scan so line/column lookup and inline
 // suppression are O(log n) per hit instead of O(offset) per hit.
@@ -33,22 +34,38 @@ function lineStartAt(starts, index) {
 // is deliberately NOT honoured: only a suppression on the same line applies.
 function inlineSuppressions(text, starts) {
   const suppressions = new Map();
+  const ignoreSpans = new Map();
+  const knownDetectors = new Set(detectors.map((detector) => detector.id));
   for (let lineIndex = 0; lineIndex < starts.length; lineIndex++) {
     const lineStart = starts[lineIndex];
     let lineEnd = lineIndex + 1 < starts.length ? starts[lineIndex + 1] : text.length;
     if (lineEnd > lineStart && text[lineEnd - 1] === '\n') lineEnd--;
     if (lineEnd > lineStart && text[lineEnd - 1] === '\r') lineEnd--;
-    const match = INLINE_IGNORE.exec(text.slice(lineStart, lineEnd));
-    if (!match) continue;
-    let suffix = (match[1] || '').replace(/\*\/\s*$/, '').trim();
-    if (suffix.startsWith('=')) suffix = suffix.slice(1).trim();
-    if (!suffix) {
-      suppressions.set(lineIndex, true);
-    } else {
-      suppressions.set(lineIndex, new Set(suffix.split(/[\s,]+/).filter(Boolean)));
+    const lineText = text.slice(lineStart, lineEnd);
+    const match = INLINE_IGNORE.exec(lineText);
+    if (match) {
+      let suffix = (match[1] || '').replace(/\*\/\s*$/, '').trim();
+      if (suffix.startsWith('=')) suffix = suffix.slice(1).trim();
+      if (!suffix) {
+        suppressions.set(lineIndex, true);
+      } else {
+        suppressions.set(lineIndex, new Set(suffix.split(/[\s,]+/).filter(Boolean)));
+      }
+    }
+    const wordsMatch = INLINE_IGNORE_WORDS.exec(lineText);
+    if (!wordsMatch) continue;
+    let ignoreSuffix = (wordsMatch[1] || '').replace(/(?:\*\/|-->)\s*$/, '').trim();
+    if (ignoreSuffix.startsWith('=')) ignoreSuffix = ignoreSuffix.slice(1).trim();
+    const ignoreNames = ignoreSuffix ? ignoreSuffix.split(/[\s,]+/).filter(Boolean) : [];
+    if (ignoreNames.every((name) => knownDetectors.has(name))) {
+      const directiveOffset = wordsMatch[0].indexOf('secretsweep:ignore');
+      ignoreSpans.set(lineIndex, {
+        start: lineStart + wordsMatch.index + directiveOffset,
+        end: lineEnd,
+      });
     }
   }
-  return suppressions;
+  return { suppressions, ignoreSpans };
 }
 
 // They find a value by its key or its shape and cannot say whose secret it is.
@@ -69,7 +86,7 @@ function scanTextImpl(text, options = {}, filePath = null) {
   const hitOf = new Map();
   const named = new Map();
   const starts = lineStarts(text);
-  const suppressions = inlineSuppressions(text, starts);
+  const { suppressions, ignoreSpans } = inlineSuppressions(text, starts);
 
   for (const detector of detectors) {
     if (!enabled.has(detector.id)) continue;
@@ -88,6 +105,8 @@ function scanTextImpl(text, options = {}, filePath = null) {
       if (index < 0) continue;
       if (!allowPlaceholder && isPlaceholder(value)) continue;
       const lineIndex = lineStartAt(starts, index);
+      const ignoreSpan = ignoreSpans.get(lineIndex);
+      if (ignoreSpan && index >= ignoreSpan.start && index + value.length <= ignoreSpan.end) continue;
       const suppression = suppressions.get(lineIndex);
       if (suppression === true || (suppression instanceof Set && suppression.has(detector.id))) continue;
       const line = lineIndex + 1;
