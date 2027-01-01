@@ -105,6 +105,20 @@ describe('provider detectors', () => {
     });
   }
 
+  test('classic GitLab token followed by one dot is reported once', () => {
+    const value = 'gl' + 'pat-' + R(20);
+    const findings = scanText(`gitlabToken = "${value}."`);
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].detector, 'gitlab-pat');
+  });
+
+  test('content after a dotted GitLab token keeps its general finding', () => {
+    const value = 'gl' + 'pat-' + R(20);
+    const findings = scanText(`gitlabToken = "${value}.${R(32)}"`);
+    assert.ok(findings.some((finding) => finding.detector === 'gitlab-pat'));
+    assert.ok(findings.some((finding) => finding.detector === 'generic-secret-assignment'));
+  });
+
   test('aws secret access key is detected by assignment', () => {
     const value = R(40);
     const findings = detect('aws-secret-access-key', `aws_secret_access_key = "${value}"`);
