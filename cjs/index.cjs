@@ -1004,11 +1004,13 @@ function scanTextImpl(text, options = {}, filePath = null) {
   const kept = new Map();
   for (const finding of findings) {
     // A generic detector can stop at a dot and see only the first part of a
-    // token that a named detector found whole.
+    // token that a named detector found whole, or take the full stop behind it.
     const { index, value } = hitOf.get(finding);
-    if (GENERIC_DETECTORS.has(finding.detector) && (named.get(index) || []).some((whole) =>
-      whole.value.length > value.length && whole.value.startsWith(value) &&
-      severityRank[whole.severity] >= severityRank[finding.severity])) continue;
+    if (GENERIC_DETECTORS.has(finding.detector) && (named.get(index) || []).some((whole) => {
+      const sameSecret = whole.value.length > value.length && whole.value.startsWith(value);
+      const oneTrailingDot = value.length === whole.value.length + 1 && value.startsWith(whole.value) && value.endsWith('.');
+      return (sameSecret || oneTrailingDot) && severityRank[whole.severity] >= severityRank[finding.severity];
+    })) continue;
     const key = `${finding.line}:${finding.column}:${finding.fingerprint}`;
     const first = kept.get(key);
     if (!first) kept.set(key, finding);
