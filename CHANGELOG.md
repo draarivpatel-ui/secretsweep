@@ -16,7 +16,7 @@
 
 ### Fixed
 
-- The words of a valid `secretsweep:ignore` comment are no longer reported as a general secret when only detector names stand between the marker and the closer or the end of the line, whether the comment starts with `#`, `//`, `--`, `/*`, `<!--`, `;` or `%`; suppression itself is unchanged.
+- The words of a `secretsweep:ignore` comment are no longer reported as a general secret when only detector names follow the marker up to the end of the line, up to `-->`, or up to a `*/` that has a space before it. Suppression itself is unchanged, and still only `#`, `//` and `/*` comments silence a line.
 - The installed `secretsweep` command (`npx secretsweep`, or a script in `package.json`) now runs on macOS and Linux. npm starts it through a link, which the command did not recognise, so it printed nothing, scanned nothing and exited with code 0. If you relied on it in a check, run it again with this version. The library functions were not affected.
 - Checksums in lock files (`sha512-...` of npm, yarn, pnpm and bun, `h1:...` in `go.sum`) and in `integrity` attributes are no longer reported as unlabelled tokens. A `package-lock.json` gave one finding for each package.
 - Type declarations now cover the CommonJS entry point and pattern-only detectors under node16 module resolution.
